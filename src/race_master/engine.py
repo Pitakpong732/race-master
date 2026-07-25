@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from race_master.analysis.grip import EnvelopeBuilder, GripEnvelope
 from race_master.analysis.metrics import analyse
 from race_master.analysis.reference import BestLapSelector, ReferenceLap
 from race_master.coaching.rules import Thresholds, TipTracker, evaluate_lap
@@ -64,6 +65,7 @@ class CoachEngine:
     ) -> None:
         self._recorder = LapRecorder(session.track_length, spacing)
         self._selector = BestLapSelector(reference)
+        self._envelope = EnvelopeBuilder()
         self._tracker = tracker or TipTracker()
         self._thresholds = thresholds or Thresholds()
         self._spacing = spacing
@@ -75,6 +77,11 @@ class CoachEngine:
     @property
     def reference(self) -> ReferenceLap | None:
         return self._selector.reference
+
+    @property
+    def envelope(self) -> GripEnvelope | None:
+        """The car's measured limits so far this session. None until a lap completes."""
+        return self._envelope.envelope
 
     def push(self, frame: TelemetryFrame) -> RenderState:
         if self._lap_start is None:
@@ -128,11 +135,22 @@ class CoachEngine:
         self._last_lap_time = lap.lap_time
         reference = self._selector.reference
 
+        # Widen the envelope with this lap before judging it. The car's limits are a
+        # property of the session, not of whichever lap happens to be the reference,
+        # and measuring them from one lap is what made `live` and `analyse` disagree
+        # about the same lap.
+        self._envelope.add(lap)
+        envelope = self._envelope.envelope
+
         # Compare against the previous best *before* promoting this lap, otherwise a
         # new personal best would be graded against itself and produce no advice.
         if reference is not None:
             tips = evaluate_lap(
-                current=analyse(lap, reference.corners, reference.envelope),
+                # `reference.metrics` were measured against an older, narrower envelope.
+                # Harmless today because no TECHNIQUE rule reads the reference side —
+                # but a rule that compared `grip_used` across two laps would be
+                # comparing them on different scales.
+                current=analyse(lap, reference.corners, envelope),
                 reference=reference.metrics,
                 corners=reference.corners,
                 delta=delta_curve(lap, reference.lap),
@@ -141,4 +159,4 @@ class CoachEngine:
             )
             self._tips = self._tracker.update(tips)
 
-        self._selector.offer(lap)
+        self._selector.offer(lap, envelope)

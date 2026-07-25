@@ -54,6 +54,10 @@ that the driver demonstrably reached it more than once."""
 AT_LIMIT = 0.9
 """Fraction of the envelope that counts as "on the limit" for `at_limit_fraction`."""
 
+MIN_SAMPLES = 100
+"""Driving frames below which no envelope is reported at all. A percentile over a
+handful of samples is not a limit, it is whatever happened to be in the handful."""
+
 
 @dataclass(frozen=True)
 class GripEnvelope:
@@ -90,25 +94,16 @@ class GripEnvelope:
         return self.acceleration / G
 
 
-def envelope_from(laps: Sequence[Lap]) -> GripEnvelope | None:
-    """Measure the grip envelope across one or more laps, or None if there is too little.
+def _envelope_of(lateral: np.ndarray, longitudinal: np.ndarray) -> GripEnvelope | None:
+    """Percentiles over samples already filtered to `MIN_SPEED`. `lateral` is magnitudes.
 
     Returns None rather than a degenerate envelope: dividing by a limit derived from a
-    handful of slow frames produces confident nonsense, and a caller that has no
-    envelope can simply say nothing.
+    handful of frames produces confident nonsense, and a caller with no envelope can
+    simply say nothing.
     """
-    if not laps:
+    if len(lateral) < MIN_SAMPLES:
         return None
 
-    speed = np.concatenate([lap.speed for lap in laps])
-    lateral = np.concatenate([lap.lateral_accel for lap in laps])
-    longitudinal = np.concatenate([lap.longitudinal_accel for lap in laps])
-
-    driving = speed > MIN_SPEED
-    if driving.sum() < 100:
-        return None
-
-    lateral, longitudinal = np.abs(lateral[driving]), longitudinal[driving]
     decelerating, accelerating = longitudinal < 0, longitudinal > 0
     if not decelerating.any() or not accelerating.any():
         return None
@@ -117,8 +112,60 @@ def envelope_from(laps: Sequence[Lap]) -> GripEnvelope | None:
         lateral=float(np.percentile(lateral, ENVELOPE_PERCENTILE)),
         braking=float(np.percentile(-longitudinal[decelerating], ENVELOPE_PERCENTILE)),
         acceleration=float(np.percentile(longitudinal[accelerating], ENVELOPE_PERCENTILE)),
-        samples=int(driving.sum()),
+        samples=len(lateral),
     )
+
+
+def envelope_from(laps: Sequence[Lap]) -> GripEnvelope | None:
+    """Measure the grip envelope across one or more laps, or None if there is too little.
+
+    A thin wrapper over `EnvelopeBuilder` on purpose: the live path accumulates and the
+    offline path measures in one go, and routing both through the same code is what
+    stops them drifting apart again.
+    """
+    builder = EnvelopeBuilder()
+    for lap in laps:
+        builder.add(lap)
+    return builder.envelope
+
+
+class EnvelopeBuilder:
+    """Accumulates the grip envelope across a session, one completed lap at a time.
+
+    Exists because the live and offline paths disagreed without it. `report.py`
+    measures across every lap it loads, while the engine used to rebuild a
+    `ReferenceLap` per personal best and so measured from a *single* lap. The
+    envelopes differed by only ~2%, but that is enough to move corners across the
+    `Thresholds.grip_used` line: the same lap scored 6 under-driven corners live and 5
+    from `analyse`. A coach that answers differently depending on which tool you run is
+    a coach nobody trusts.
+
+    Only the filtered samples are kept — roughly 112 KB per lap — because a percentile
+    needs the distribution, not a running maximum.
+    """
+
+    def __init__(self) -> None:
+        self._lateral: list[np.ndarray] = []
+        self._longitudinal: list[np.ndarray] = []
+
+    def add(self, lap: Lap) -> None:
+        driving = lap.speed > MIN_SPEED
+        if not driving.any():
+            return
+        self._lateral.append(np.abs(lap.lateral_accel[driving]))
+        self._longitudinal.append(lap.longitudinal_accel[driving])
+
+    @property
+    def envelope(self) -> GripEnvelope | None:
+        """The envelope over every lap added so far, or None while there is too little.
+
+        Recomputed on each call rather than cached: it is asked for once per lap, and a
+        stale cache here would silently reintroduce exactly the disagreement this class
+        exists to remove.
+        """
+        if not self._lateral:
+            return None
+        return _envelope_of(np.concatenate(self._lateral), np.concatenate(self._longitudinal))
 
 
 def grip_usage(lap: Lap, envelope: GripEnvelope) -> np.ndarray:

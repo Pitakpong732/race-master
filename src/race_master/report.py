@@ -27,17 +27,18 @@ from pathlib import Path
 import numpy as np
 
 from race_master.analysis.corners import Corner
-from race_master.analysis.grip import envelope_from
+from race_master.analysis.grip import at_limit_fraction, envelope_from, grip_usage
 from race_master.analysis.metrics import CornerMetrics, analyse
 from race_master.analysis.reference import ReferenceLap
 from race_master.coaching.rules import (
     Thresholds,
     TipTracker,
+    corner_cost,
     evaluate_lap,
     evaluate_technique,
 )
 from race_master.coaching.tips import MS_TO_KMH, CoachingTip
-from race_master.core.delta import delta_curve, time_lost
+from race_master.core.delta import delta_curve
 from race_master.core.lap import laps_from
 from race_master.telemetry.session_file import ReplaySource
 
@@ -77,7 +78,7 @@ def _metric_table(
     absolute brake point says nothing about whether it will trigger a tip.
     """
     lines = [
-        "      #      brake_pt m       peak_brk        min_spd kmh"
+        "      #      brake_pt m         apex m       peak_brk        min_spd kmh"
         "        thr_on m         coast s       steer_rate   grip%  trail m",
     ]
     for corner, cur, ref in zip(corners, current, reference, strict=True):
@@ -85,6 +86,10 @@ def _metric_table(
         lines.append(
             f"    {corner.number:3d}  "
             f"{_optional(cur.brake_point, 6)}/{_optional(ref.brake_point, 6)}  "
+            # Where the apex actually happened. Hitting it earlier than the reference
+            # is the classic cause of running wide on exit, and no rule reads it yet —
+            # showing it here is what makes that visible while tuning.
+            f"{cur.min_speed_distance:6.0f}/{ref.min_speed_distance:6.0f}  "
             f"{cur.peak_brake:6.2f}/{ref.peak_brake:6.2f}  "
             f"{cur.min_speed * MS_TO_KMH:8.1f}/{ref.min_speed * MS_TO_KMH:6.1f}  "
             f"{_optional(cur.throttle_on_distance, 6)}/"
@@ -169,7 +174,15 @@ def report(
 
     for lap in laps:
         gap = lap.lap_time - fastest.lap_time
-        header = f"\nlap {lap.lap_number}  {_lap_time(lap.lap_time)}  ({gap:+.3f})"
+        # Share of the lap spent at the grip limit. The one summary number that needs
+        # no other lap to mean something, so it says whether a session was quick
+        # because the driver committed or because the reference was slow.
+        at_limit = (
+            f"  at-limit {100 * at_limit_fraction(grip_usage(lap, envelope)):4.1f}%"
+            if envelope is not None
+            else ""
+        )
+        header = f"\nlap {lap.lap_number}  {_lap_time(lap.lap_time)}  ({gap:+.3f}){at_limit}"
         if lap is fastest:
             # The reference still gets technique tips, and printing them is the whole
             # demonstration: relative rules have nothing to say about the fastest lap
@@ -196,21 +209,20 @@ def report(
 
         if show_metrics:
             print("\n".join(_metric_table(reference.corners, current, reference.metrics)))
-            print("    " + _worst_corners(reference.corners, delta))
+            print("    " + _worst_corners(reference.corners, delta, spacing))
         print("\n".join(_tip_lines(raw, shown)))
 
     return 0
 
 
-def _worst_corners(corners: list[Corner], delta: np.ndarray, limit: int = 3) -> str:
+def _worst_corners(corners: list[Corner], delta: np.ndarray, spacing: float, limit: int = 3) -> str:
     """Where the lap actually went, regardless of whether a rule explained it.
 
     A corner that costs time but produces no tip is the most useful thing this report
-    can surface: it means the metrics do not yet describe the mistake being made.
+    can surface: it means the metrics do not yet describe the mistake being made. Uses
+    `corner_cost` so these numbers are the same ones the rules ranked on — measuring
+    them over a different window made the report contradict its own tips.
     """
-    costs = [
-        (time_lost(delta, c.start_index, min(len(delta) - 1, c.end_index)), c.number)
-        for c in corners
-    ]
+    costs = [(corner_cost(delta, c, spacing), c.number) for c in corners]
     worst = sorted(costs, reverse=True)[:limit]
     return "worst: " + ", ".join(f"corner {n} -{cost:.2f}s" for cost, n in worst)

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+import numpy as np
+
 from race_master.analysis.metrics import analyse, corner_metrics
 from race_master.analysis.reference import ReferenceLap
 from race_master.core.lap import Lap
@@ -64,3 +68,32 @@ def test_trail_braking_is_measured_where_brake_and_steering_overlap(reference: R
     # so the model that every threshold was tuned against has no trail braking at all.
     # Worth pinning: it is why this metric could never have been calibrated there.
     assert all(m.trail_brake_distance >= 0.0 for m in reference.metrics)
+
+
+def test_trail_braking_ignores_steering_noise(reference: ReferenceLap):
+    # The metric must answer "was the brake still on while the car was turned in", not
+    # "did the steering trace wobble upwards". On real telemetry |steering| increases at
+    # 49% of grid points — a coin flip — so any definition built on the sign of the
+    # derivative measures noise and reports roughly half the braking zone as trail
+    # braking. Here the wheel is held dead straight under full braking, jittered by
+    # less than a thousandth of lock: the honest answer is zero.
+    lap = reference.lap
+    corner = reference.corners[0]
+    rng = np.random.default_rng(0)
+
+    steering = np.zeros_like(lap.steering)
+    entry = slice(corner.start_index, corner.apex_index + 1)
+    steering[entry] = rng.normal(0.0, 5e-4, corner.apex_index + 1 - corner.start_index)
+
+    jittery = replace(
+        lap,
+        steering=steering,
+        brake=np.ones_like(lap.brake),
+    )
+    metrics = corner_metrics(jittery, corner)
+    entry_length = (corner.apex_index - corner.start_index) * float(
+        lap.distance[1] - lap.distance[0]
+    )
+
+    assert entry_length > 0, "fixture needs a corner with a real entry window"
+    assert metrics.trail_brake_distance <= 0.05 * entry_length

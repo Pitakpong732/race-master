@@ -97,8 +97,15 @@ explicit that trail braking suits slow corners, where it helps the car rotate, a
 that fast corners want much less of it. A rule that fires on a flat-out kink is giving
 bad advice with confidence.
 
-- Signal: distance over which `brake > BRAKE_ON` while `|steering|` is increasing.
-- Needs: nothing new. `metrics.py` already has `brake_release_rate`, which no rule reads.
+- Signal: distance over which `brake > BRAKE_ON` while the car is **turned in** —
+  `|steering|` above a quarter of that corner's own peak lock, with an absolute floor.
+- Not the derivative. "Steering is *increasing*" is the intuitive phrasing and it does
+  not survive contact with real data: `diff(|steering|)` is positive at 49% of grid
+  points, a coin flip, so the metric came out as half the braking zone no matter how
+  the corner was driven. Differentiating a noisy channel amplifies the noise.
+- Both gates are needed. A fraction of the corner's own peak is scale-invariant, so a
+  trace made entirely of jitter still clears it; the absolute floor (0.02, against a
+  least-steered real corner of 0.067) is what makes "barely turned" read as zero.
 
 Sources: [Driver61 — trail braking](https://driver61.com/uni/trail-braking/),
 [Driver61 — corner entry](https://driver61.com/uni/corner-entry/),
@@ -189,7 +196,7 @@ they are a transcription job in `rf2_structs.py`, not a missing capability.
 | Principle | Signal | Status |
 |---|---|---|
 | Traction circle (§1) | `hypot(a_lat, a_long)` / envelope | `analysis/grip.py`, `Cause.GRIP_UNUSED` |
-| Trail braking (§2) | brake held while steering increases | `trail_brake_distance`, `Cause.NO_TRAIL_BRAKE` |
+| Trail braking (§2) | brake held while turned in | `trail_brake_distance`, `Cause.NO_TRAIL_BRAKE` |
 | Corner priority (§3) | length of the following straight | not computed |
 | Coasting (§4) | both pedals released | `coast_time`, `Cause.COASTING` |
 | Steering smoothness (§5) | std of steering rate | `steering_corrections`, `Cause.ROUGH_STEERING` |

@@ -32,6 +32,24 @@ braking zone on any circuit, so the search never truncates a genuinely early bra
 
 EXIT_LOOKAHEAD = 120.0
 
+TRAIL_LOCK_FRACTION = 0.25
+"""Share of a corner's own peak steering that counts as "turned in".
+
+Relative to the corner rather than absolute because the lock a corner needs varies by
+an order of magnitude — 0.72 at Spa's La Source against 0.07 at Blanchimont — and a
+fixed angle would call every fast corner a straight. Same reasoning that puts
+`corners.py` on curvature instead of steering angle.
+
+Confirmed only against one four-lap session so far. Treat it as provisional."""
+
+STEERING_DEADBAND = 0.02
+"""Absolute steering below which the car is not turned in at all, whatever the corner.
+
+Chosen from data: the least-steered corner in the recorded Spa lap peaks at 0.067, so
+this sits a factor of three below anything real, while a trace made purely of sensor
+jitter scores zero metres. Raising it to 0.05 starts eating genuine trail braking
+(Pouhon drops from 56 m to 13 m), which is how the ceiling was found."""
+
 
 @dataclass(frozen=True)
 class CornerMetrics:
@@ -88,18 +106,34 @@ def _first_index(mask: np.ndarray, start: int, stop: int) -> int | None:
 
 
 def _trail_brake_distance(lap: Lap, start: int, apex: int, spacing: float) -> float:
-    """Metres where the brake is still on *and* steering is winding on.
+    """Metres where the brake is still on *and* the car is meaningfully turned in.
 
-    Measured from turn-in to the apex, which is the only stretch where the two are
-    supposed to overlap. Steering is compared on absolute angle so the test reads the
-    same in a left and a right hander.
+    Measured from turn-in to the apex, the only stretch where the two are supposed to
+    overlap, and on absolute steering so it reads the same in a left and a right hander.
+
+    Deliberately built without a derivative. The obvious formulation — "brake on while
+    steering is *increasing*" — asks for the sign of `diff(|steering|)`, and on real
+    telemetry that is positive at 49% of grid points. It is a coin flip, so the metric
+    it produces is half the braking zone regardless of how the driver drove: 16 m of
+    "trail braking" at La Source on a lap where the brake was fully released before
+    turn-in. Differentiating a noisy channel amplifies the noise; thresholding it does
+    not.
+
+    Both gates are needed. The fraction alone is scale-invariant, so a trace made
+    entirely of jitter still has a quarter of its samples above a quarter of its own
+    peak; the deadband is what makes "barely turned at all" read as zero.
+
+    Known blind spot: a corner whose apex is its first sample — a fast kink where the
+    speed minimum is at entry — has no entry window and always measures 0 m. Those are
+    excluded from `Cause.NO_TRAIL_BRAKE` today by `Thresholds.trail_brake_radius`, but
+    only incidentally, so loosening that radius would start reporting them as mistakes.
     """
     if apex <= start:
         return 0.0
     window = slice(start, apex + 1)
-    winding = np.diff(np.abs(lap.steering[window])) > 0.0
-    braking = lap.brake[window][:-1] > BRAKE_ON
-    return float(np.count_nonzero(winding & braking) * spacing)
+    steering = np.abs(lap.steering[window])
+    gate = max(TRAIL_LOCK_FRACTION * float(steering.max()), STEERING_DEADBAND)
+    return float(np.count_nonzero((steering > gate) & (lap.brake[window] > BRAKE_ON)) * spacing)
 
 
 def corner_metrics(lap: Lap, corner: Corner, envelope: GripEnvelope | None = None) -> CornerMetrics:

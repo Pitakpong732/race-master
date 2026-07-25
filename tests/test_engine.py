@@ -3,8 +3,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
+from race_master.analysis.grip import envelope_from
 from race_master.analysis.reference import ReferenceLap, ReferenceStore
 from race_master.coaching.tips import LAP_NOT_COUNTED, WAITING_FOR_REFERENCE, Cause
+from race_master.core.lap import laps_from
 from race_master.engine import CoachEngine
 from race_master.telemetry.frame import TelemetryFrame
 from race_master.telemetry.synthetic import DriverModel, SyntheticSource
@@ -105,6 +109,26 @@ def test_a_discarded_lap_says_so(reference: ReferenceLap):
 
     statuses = [engine.push(frame).status for frame in _joined_mid_lap(source)]
     assert LAP_NOT_COUNTED in statuses
+
+
+def test_the_engine_measures_the_same_envelope_as_the_offline_tools():
+    # The live path and `analyse` must agree about the car. They did not: the engine
+    # rebuilt a ReferenceLap on every personal best, which measured the envelope from
+    # that single lap, while report.py measures across all of them. A 2% difference was
+    # enough to move corners across the grip threshold, so the same lap scored 6
+    # under-driven corners live and 5 offline.
+    source = SyntheticSource(laps=4, jitter=0.01)
+    laps = laps_from(SyntheticSource(laps=4, jitter=0.01))
+    engine = CoachEngine(source.session)
+    _run(engine, source)
+
+    offline = envelope_from(laps)
+    live = engine.envelope
+
+    assert offline is not None and live is not None
+    assert live.lateral == pytest.approx(offline.lateral)
+    assert live.braking == pytest.approx(offline.braking)
+    assert live.acceleration == pytest.approx(offline.acceleration)
 
 
 def test_reference_survives_a_save_and_load(tmp_path: Path, reference: ReferenceLap):

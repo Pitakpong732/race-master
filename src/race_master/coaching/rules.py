@@ -186,6 +186,23 @@ failure this table exists to produce — silently mis-ranking advice would not b
 """
 
 
+def corner_cost(delta: np.ndarray, corner: Corner, spacing: float = 1.0) -> float:
+    """Seconds a corner cost, from turn-in to `EXIT_LOOKAHEAD` past its exit.
+
+    The window runs past the corner because that is where a corner's time actually
+    shows up: a slow exit is paid for all the way down the following straight, and
+    measuring only between turn-in and the exit point would credit it to the straight
+    instead.
+
+    One definition, used by both the rules and the report. They disagreed before —
+    the report measured `[start, end]` and the rules `[start, end + lookahead]` — so a
+    single run printed "worst: corner 6 -0.79s" directly above a tip for corner 6
+    saying -0.99s.
+    """
+    end = min(len(delta) - 1, corner.end_index + int(EXIT_LOOKAHEAD / spacing))
+    return time_lost(delta, corner.start_index, end)
+
+
 def evaluate_lap(
     current: list[CornerMetrics],
     reference: list[CornerMetrics],
@@ -201,13 +218,11 @@ def evaluate_lap(
     fractionally slow exit onto the longest straight.
     """
     thresholds = thresholds or Thresholds()
-    lookahead = int(EXIT_LOOKAHEAD / spacing)
     relative: list[CoachingTip] = []
     technique: list[CoachingTip] = []
 
     for corner, cur, ref in zip(corners, current, reference, strict=True):
-        end = min(len(delta) - 1, corner.end_index + lookahead)
-        lost = time_lost(delta, corner.start_index, end)
+        lost = corner_cost(delta, corner, spacing)
         # Only the relative rules are gated on time lost. Technique rules must run on
         # every corner, including the ones that lost nothing — on the reference lap
         # itself the delta is zero everywhere, and that is precisely the lap where

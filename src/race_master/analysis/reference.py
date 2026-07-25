@@ -45,6 +45,13 @@ class ReferenceLap:
 
     @classmethod
     def from_lap(cls, lap: Lap, envelope: GripEnvelope | None = None) -> ReferenceLap:
+        """Segment a lap and measure it.
+
+        Falling back to a single-lap envelope is a last resort, not the normal path:
+        it is what a reference loaded from disk gets, since only the lap arrays are
+        stored, and it holds only until the first lap of the new session completes.
+        Callers that have a session-wide envelope must pass it.
+        """
         corners = detect_corners(lap)
         envelope = envelope or envelope_from([lap])
         return cls(
@@ -74,10 +81,15 @@ class BestLapSelector:
     def reference(self) -> ReferenceLap | None:
         return self._best
 
-    def offer(self, lap: Lap) -> bool:
-        """Returns True if this lap became the new reference."""
+    def offer(self, lap: Lap, envelope: GripEnvelope | None = None) -> bool:
+        """Returns True if this lap became the new reference.
+
+        The envelope is passed in rather than derived here, because the car's limits
+        belong to the whole session and deriving them from this one lap is what made
+        the live and offline paths disagree.
+        """
         if self._best is None or lap.lap_time < self._best.lap_time:
-            self._best = ReferenceLap.from_lap(lap)
+            self._best = ReferenceLap.from_lap(lap, envelope)
             return True
         return False
 

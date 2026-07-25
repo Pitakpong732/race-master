@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from race_master.analysis.metrics import analyse
 from race_master.analysis.reference import ReferenceLap
 from race_master.coaching.rules import (
     Thresholds,
     TipTracker,
+    corner_cost,
     evaluate_lap,
     evaluate_technique,
 )
@@ -85,6 +88,23 @@ def test_tips_are_ranked_by_time_cost(reference: ReferenceLap, slow_laps: list[L
     # overlay shouting about a dramatic error in a corner that costs nothing.
     tips = _relative(_tips(reference, slow_laps[0]))
     assert tips == sorted(tips, key=lambda t: t.time_lost or 0.0, reverse=True)
+
+
+def test_a_corner_costs_the_same_wherever_it_is_measured(
+    reference: ReferenceLap, slow_laps: list[Lap]
+):
+    # The report and the rules used to measure a corner over different windows — the
+    # report stopping at the exit, the rules running EXIT_LOOKAHEAD past it — so one
+    # run printed "worst: corner 6 -0.79s" directly above a tip for corner 6 saying
+    # -0.99s. Both go through corner_cost now; this is what keeps them together.
+    lap = slow_laps[0]
+    delta = delta_curve(lap, reference.lap)
+    spacing = float(reference.lap.distance[1] - reference.lap.distance[0])
+    by_number = {c.number: c for c in reference.corners}
+
+    for tip in _relative(_tips(reference, lap)):
+        expected = corner_cost(delta, by_number[tip.corner_number], spacing)
+        assert tip.time_lost == pytest.approx(expected)
 
 
 def test_relative_tips_come_before_technique_tips(reference: ReferenceLap, slow_laps: list[Lap]):
