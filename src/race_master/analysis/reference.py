@@ -17,10 +17,20 @@ from pathlib import Path
 import numpy as np
 
 from race_master.analysis.corners import Corner, detect_corners
+from race_master.analysis.grip import GripEnvelope, envelope_from
 from race_master.analysis.metrics import CornerMetrics, analyse
 from race_master.core.lap import Lap
 
-_ARRAYS = ("distance", "time", "speed", "throttle", "brake", "steering", "lateral_accel")
+_ARRAYS = (
+    "distance",
+    "time",
+    "speed",
+    "throttle",
+    "brake",
+    "steering",
+    "lateral_accel",
+    "longitudinal_accel",
+)
 
 
 @dataclass(frozen=True)
@@ -28,11 +38,21 @@ class ReferenceLap:
     lap: Lap
     corners: list[Corner]
     metrics: list[CornerMetrics]
+    envelope: GripEnvelope | None = None
+    """What the car was measured doing. Carried with the reference because it is the
+    same shape of knowledge — derived once, reused for every comparison — and because
+    a reference from a different car must never lend its grip limits to this one."""
 
     @classmethod
-    def from_lap(cls, lap: Lap) -> ReferenceLap:
+    def from_lap(cls, lap: Lap, envelope: GripEnvelope | None = None) -> ReferenceLap:
         corners = detect_corners(lap)
-        return cls(lap=lap, corners=corners, metrics=analyse(lap, corners))
+        envelope = envelope or envelope_from([lap])
+        return cls(
+            lap=lap,
+            corners=corners,
+            metrics=analyse(lap, corners, envelope),
+            envelope=envelope,
+        )
 
     @property
     def lap_time(self) -> float:
@@ -91,10 +111,19 @@ class ReferenceStore:
         return path
 
     def load(self, track: str, vehicle: str) -> ReferenceLap | None:
+        """The stored reference, or None if there isn't a usable one.
+
+        A file written before `_ARRAYS` grew is missing columns, and treating that as
+        "no reference yet" is the right answer: the driver loses one lap re-learning
+        it, whereas raising would stop the overlay from opening at all — on the rig,
+        mid-session, over a cache that is cheap to rebuild.
+        """
         path = self.path(track, vehicle)
         if not path.exists():
             return None
         with np.load(path, allow_pickle=False) as data:
+            if not set(_ARRAYS).issubset(data.files):
+                return None
             lap = Lap(
                 lap_number=int(data["lap_number"]),
                 **{name: data[name] for name in _ARRAYS},

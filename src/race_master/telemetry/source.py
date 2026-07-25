@@ -23,4 +23,18 @@ class TelemetrySource(Protocol):
         """Yield frames until the session ends. May block between frames."""
         ...
 
-    def close(self) -> None: ...
+    def stop(self) -> None:
+        """Ask iteration to finish, from any thread. Must not block or release anything.
+
+        Separate from `close` because a live source blocks waiting for the game's next
+        physics tick, and a paused or exited game never sends one — so a consumer that
+        can only ask *between* frames waits forever for a frame that is not coming.
+        This is the one call that may cross threads, which is also why it must not
+        unmap anything: the reading thread may be mid-read. `close` does that, on the
+        thread that was iterating.
+        """
+        ...
+
+    def close(self) -> None:
+        """Release resources. Called by the consumer once iteration has finished."""
+        ...

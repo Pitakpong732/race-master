@@ -16,7 +16,13 @@ from dataclasses import dataclass, field
 from race_master.analysis.metrics import analyse
 from race_master.analysis.reference import BestLapSelector, ReferenceLap
 from race_master.coaching.rules import Thresholds, TipTracker, evaluate_lap
-from race_master.coaching.tips import MS_TO_KMH, CoachingTip
+from race_master.coaching.tips import (
+    LAP_NOT_COUNTED,
+    MS_TO_KMH,
+    WAITING_FOR_REFERENCE,
+    WAITING_FOR_REPEAT,
+    CoachingTip,
+)
 from race_master.core.delta import delta_curve
 from race_master.core.distance import DEFAULT_SPACING
 from race_master.core.lap import Lap, LapRecorder
@@ -40,6 +46,11 @@ class RenderState:
     last_lap_time: float | None
     best_lap_time: float | None
     tips: list[CoachingTip] = field(default_factory=list)
+    status: str | None = None
+    """Why there are no tips, in Thai. None whenever `tips` is non-empty.
+
+    Built here rather than in the overlay so the paint path stays free of logic, and
+    so a future web overlay gets the same explanation for free."""
 
 
 class CoachEngine:
@@ -59,6 +70,7 @@ class CoachEngine:
         self._lap_start: float | None = None
         self._tips: list[CoachingTip] = []
         self._last_lap_time: float | None = None
+        self._lap_dropped = False
 
     @property
     def reference(self) -> ReferenceLap | None:
@@ -69,9 +81,15 @@ class CoachEngine:
             self._lap_start = frame.elapsed_time
 
         completed = self._recorder.push(frame)
-        if completed is not None:
-            self._on_lap_complete(completed)
+        if self._recorder.crossed_line:
+            # Reset the lap clock on the *crossing*, not on a usable lap. Out-laps and
+            # reset-to-pit laps are discarded for coverage but still end here, and a
+            # clock left running across one makes every delta on the next lap read as
+            # a full lap of loss — on precisely the first flying lap the driver watches.
             self._lap_start = frame.elapsed_time
+            self._lap_dropped = completed is None
+            if completed is not None:
+                self._on_lap_complete(completed)
 
         return RenderState(
             lap_number=frame.lap_number,
@@ -81,7 +99,18 @@ class CoachEngine:
             last_lap_time=self._last_lap_time,
             best_lap_time=self._selector.reference.lap_time if self._selector.reference else None,
             tips=self._tips,
+            status=self._status(),
         )
+
+    def _status(self) -> str | None:
+        """What the coach is waiting for, or None when it has something to say."""
+        if self._tips:
+            return None
+        if self._lap_dropped:
+            return LAP_NOT_COUNTED
+        if self._selector.reference is None:
+            return WAITING_FOR_REFERENCE
+        return WAITING_FOR_REPEAT
 
     def _live_delta(self, frame: TelemetryFrame) -> float | None:
         """How far ahead or behind the reference the car is *right now*.
@@ -103,7 +132,7 @@ class CoachEngine:
         # new personal best would be graded against itself and produce no advice.
         if reference is not None:
             tips = evaluate_lap(
-                current=analyse(lap, reference.corners),
+                current=analyse(lap, reference.corners, reference.envelope),
                 reference=reference.metrics,
                 corners=reference.corners,
                 delta=delta_curve(lap, reference.lap),

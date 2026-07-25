@@ -270,5 +270,9 @@ class SyntheticSource:
                 longitudinal_accel=float(columns["longitudinal_accel"][i]),
             )
 
+    def stop(self) -> None:
+        """No-op: generated frames never block, so the consumer can always bail out."""
+        return None
+
     def close(self) -> None:
         return None

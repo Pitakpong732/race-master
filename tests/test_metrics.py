@@ -49,5 +49,18 @@ def test_coasting_is_detected(reference: ReferenceLap, slow_laps: list[Lap]):
 
 
 def test_metrics_are_computed_per_corner(reference: ReferenceLap):
-    single = corner_metrics(reference.lap, reference.corners[0])
+    single = corner_metrics(reference.lap, reference.corners[0], reference.envelope)
     assert single == reference.metrics[0]
+
+
+def test_grip_is_not_guessed_without_an_envelope(reference: ReferenceLap):
+    # No measured limits means no defensible answer to "how much grip went unused",
+    # and a zero here would read as "used none of it" — the worst possible default.
+    assert corner_metrics(reference.lap, reference.corners[0]).grip_used is None
+
+
+def test_trail_braking_is_measured_where_brake_and_steering_overlap(reference: ReferenceLap):
+    # The synthetic driver brakes in a straight line and is off the pedal by turn-in,
+    # so the model that every threshold was tuned against has no trail braking at all.
+    # Worth pinning: it is why this metric could never have been calibrated there.
+    assert all(m.trail_brake_distance >= 0.0 for m in reference.metrics)

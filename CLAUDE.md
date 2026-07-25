@@ -40,7 +40,10 @@ uv sync --extra overlay                        # PySide6 is an optional extra
 uv run race-master demo                        # generated lap — no game, any OS
 uv run race-master --headless demo             # same coaching as text, no Qt
 uv run race-master replay sessions/spa.npz
+uv run race-master analyse sessions/spa.npz    # corners, metrics, tips before/after TipTracker
+uv run race-master analyse sessions/spa.npz --metrics
 uv run race-master record sessions/spa.npz     # Windows
+uv run race-master record                      # same, named <track>-<timestamp>.npz
 uv run race-master live                        # coach live against LMU (Windows)
 uv run race-master probe                       # verify shared-memory layout
 
@@ -49,6 +52,11 @@ uv run pytest tests/test_corners.py::test_apex_is_the_slowest_point_inside_the_c
 uv run ruff check . && uv run ruff format .
 uv run pyright
 ```
+
+`record.bat` is the double-click launcher for the rig — it runs `record` with no filename
+so each session is named after the track and the time, and holds the window open so the
+overlay's messages can be read. It must stay CRLF (`.gitattributes` pins this): cmd.exe
+mis-parses an LF batch file and dies on the first `rem`.
 
 ## Architecture
 
@@ -96,6 +104,19 @@ action*; anything added should pass the same test.
 `coaching/rules.py` compares against the reference's metrics via explicit thresholds and
 ranks tips by **seconds lost**, not by how wrong something looks — braking 30m early
 into a hairpin may cost less than a fractionally slow exit onto the longest straight.
+
+### Two kinds of tip, and why
+
+Comparing a driver with their own best lap has a ceiling: a mistake made *every* lap is
+in the reference too, so it cancels and is never mentioned. That measures consistency,
+not speed. `TipKind.TECHNIQUE` tips fix this by comparing against the car instead —
+`analysis/grip.py` measures the traction envelope from the driver's own telemetry, and
+grip left unused is true even on the session's fastest lap. `docs/driving-principles.md`
+has the sources, the measured numbers, and what this data cannot see.
+
+Technique tips carry `time_lost=None` and must keep doing so. Turning unused grip into
+seconds needs a minimum-lap-time solve that does not exist here, and a plausible
+invented number would violate the rule below just as surely as an LLM would.
 
 `TipTracker` requires a mistake to repeat across N laps before showing it, and caps
 output at 3. Both exist because an overlay that fires on lap-to-lap noise gets ignored

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from race_master.analysis.reference import ReferenceLap, ReferenceStore
-from race_master.coaching.tips import Cause
+from race_master.coaching.tips import LAP_NOT_COUNTED, WAITING_FOR_REFERENCE, Cause
 from race_master.engine import CoachEngine
+from race_master.telemetry.frame import TelemetryFrame
 from race_master.telemetry.synthetic import DriverModel, SyntheticSource
 
 
@@ -13,6 +15,20 @@ def _run(engine: CoachEngine, source: SyntheticSource):
     for frame in source:
         state = engine.push(frame)
     return state
+
+
+def _joined_mid_lap(source: SyntheticSource) -> Iterator[TelemetryFrame]:
+    """Frames as if the coach started with the car already half way round.
+
+    This is the out-lap, and it is what every real session opens with. The partial
+    lap covers well under the 90% `LapRecorder` requires, so it is discarded — while
+    still ending at the start/finish line like any other lap.
+    """
+    running = False
+    for frame in source:
+        running = running or frame.lap_distance >= source.session.track_length * 0.5
+        if running:
+            yield frame
 
 
 def test_delta_is_none_until_a_reference_exists():
@@ -50,6 +66,45 @@ def test_a_personal_best_is_not_graded_against_itself(slow_driver: DriverModel):
     state = _run(engine, source)
     assert state is not None
     assert state.best_lap_time is not None
+
+
+def test_a_discarded_lap_still_resets_the_lap_clock(reference: ReferenceLap):
+    # The out-lap is thrown away for coverage but still ends at the line. If the clock
+    # only reset on laps that survive, every delta on the first flying lap would carry
+    # the out-lap's elapsed time — pegging the bar red for the whole of the first lap
+    # the driver actually watches.
+    source = SyntheticSource(laps=3, jitter=0.0)
+    engine = CoachEngine(source.session, reference=reference)
+
+    deltas = [
+        state.delta
+        for frame in _joined_mid_lap(source)
+        if (state := engine.push(frame)).delta is not None
+    ]
+
+    assert deltas
+    # Same driver as the reference, so a correctly based clock keeps this near zero;
+    # an unreset one would show most of a lap of loss.
+    assert max(deltas) < 5.0
+
+
+def test_the_driver_is_told_what_the_coach_is_waiting_for():
+    # Silence and a crash look identical from the seat, and the crash is what people
+    # assume. Every state with no tips must explain itself.
+    source = SyntheticSource(laps=2, jitter=0.0)
+    engine = CoachEngine(source.session)
+
+    first = engine.push(next(iter(source)))
+    assert not first.tips
+    assert first.status == WAITING_FOR_REFERENCE
+
+
+def test_a_discarded_lap_says_so(reference: ReferenceLap):
+    source = SyntheticSource(laps=2, jitter=0.0)
+    engine = CoachEngine(source.session, reference=reference)
+
+    statuses = [engine.push(frame).status for frame in _joined_mid_lap(source)]
+    assert LAP_NOT_COUNTED in statuses
 
 
 def test_reference_survives_a_save_and_load(tmp_path: Path, reference: ReferenceLap):

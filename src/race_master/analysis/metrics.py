@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from race_master.analysis.corners import Corner
+from race_master.analysis.grip import GripEnvelope, grip_usage
 from race_master.core.lap import Lap
 
 BRAKE_ON = 0.08
@@ -57,13 +58,51 @@ class CornerMetrics:
     entry_speed: float
     exit_speed: float
 
+    mean_throttle: float
+    """Average throttle through the corner body.
+
+    Near 1.0 means the corner was taken flat, and therefore that whatever grip went
+    unused there was unreachable: the car was limited by engine power, not by the
+    tyres. Kept as a plain measurement — deciding what it *means* belongs to the rules."""
+
+    trail_brake_distance: float
+    """Metres braked while steering was still winding on.
+
+    The textbook definition of trail braking: brake pressure and steering angle
+    overlapping instead of happening in sequence. Near zero in a corner with a real
+    braking zone means the brake was released before turn-in, which throws away the
+    front grip that the weight transfer had just created."""
+
+    grip_used: float | None = None
+    """90th percentile of the traction-circle fraction used through the corner, or
+    None when no `GripEnvelope` was supplied.
+
+    p90 rather than the mean because the window deliberately spans the approach and
+    the exit, where the car is straight and using little of anything — averaging over
+    those drags every corner toward the same unremarkable number."""
+
 
 def _first_index(mask: np.ndarray, start: int, stop: int) -> int | None:
     hits = np.flatnonzero(mask[start:stop])
     return int(start + hits[0]) if len(hits) else None
 
 
-def corner_metrics(lap: Lap, corner: Corner) -> CornerMetrics:
+def _trail_brake_distance(lap: Lap, start: int, apex: int, spacing: float) -> float:
+    """Metres where the brake is still on *and* steering is winding on.
+
+    Measured from turn-in to the apex, which is the only stretch where the two are
+    supposed to overlap. Steering is compared on absolute angle so the test reads the
+    same in a left and a right hander.
+    """
+    if apex <= start:
+        return 0.0
+    window = slice(start, apex + 1)
+    winding = np.diff(np.abs(lap.steering[window])) > 0.0
+    braking = lap.brake[window][:-1] > BRAKE_ON
+    return float(np.count_nonzero(winding & braking) * spacing)
+
+
+def corner_metrics(lap: Lap, corner: Corner, envelope: GripEnvelope | None = None) -> CornerMetrics:
     spacing = float(lap.distance[1] - lap.distance[0])
     n = len(lap.distance)
     search_start = max(0, corner.start_index - int(BRAKING_LOOKBACK / spacing))
@@ -95,6 +134,10 @@ def corner_metrics(lap: Lap, corner: Corner) -> CornerMetrics:
 
     steering_rate = np.diff(lap.steering[window]) / spacing
 
+    grip_used = None
+    if envelope is not None:
+        grip_used = float(np.percentile(grip_usage(lap, envelope)[window], 90))
+
     return CornerMetrics(
         corner_number=corner.number,
         brake_point=brake_point,
@@ -109,8 +152,17 @@ def corner_metrics(lap: Lap, corner: Corner) -> CornerMetrics:
         steering_corrections=float(np.std(steering_rate)),
         entry_speed=float(lap.speed[corner.start_index]),
         exit_speed=float(lap.speed[exit_end]),
+        mean_throttle=float(np.mean(lap.throttle[body])),
+        trail_brake_distance=_trail_brake_distance(
+            lap, corner.start_index, corner.apex_index, spacing
+        ),
+        grip_used=grip_used,
     )
 
 
-def analyse(lap: Lap, corners: list[Corner]) -> list[CornerMetrics]:
-    return [corner_metrics(lap, c) for c in corners]
+def analyse(
+    lap: Lap, corners: list[Corner], envelope: GripEnvelope | None = None
+) -> list[CornerMetrics]:
+    """Per-corner metrics. Without an `envelope`, `grip_used` is left None rather than
+    guessed — a caller with no measured limits cannot be told how much grip went unused."""
+    return [corner_metrics(lap, c, envelope) for c in corners]

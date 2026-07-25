@@ -45,6 +45,13 @@ class TelemetryFrame:
     gear: int
     rpm: float
     lateral_accel: float
-    """Positive = accelerating right. Used for curvature, so sign matters."""
+    """Positive = turning left. Used for curvature, so the sign is load-bearing.
+
+    This docstring said "accelerating right" until the convention was settled against
+    a real lap (2026-07-25, Spa): `corners.py` calls positive curvature a left corner,
+    and the detected map came out with La Source right, Pouhon and Blanchimont left —
+    which is only true if positive is left. `synthetic.py` and `shared_memory` already
+    agreed on that; this line was the outlier. Nothing in the code changed.
+    """
 
     longitudinal_accel: float

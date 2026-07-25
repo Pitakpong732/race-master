@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import fields, replace
+
 import numpy as np
 import pytest
 
@@ -25,15 +27,15 @@ def test_time_lost_isolates_a_segment(fast_laps: list[Lap], slow_laps: list[Lap]
 
 def test_mismatched_grids_are_rejected(fast_laps: list[Lap]):
     lap = fast_laps[0]
-    truncated = Lap(
-        lap_number=lap.lap_number,
-        distance=lap.distance[:-10],
-        time=lap.time[:-10],
-        speed=lap.speed[:-10],
-        throttle=lap.throttle[:-10],
-        brake=lap.brake[:-10],
-        steering=lap.steering[:-10],
-        lateral_accel=lap.lateral_accel[:-10],
+    # Shorten every channel, discovered from the dataclass rather than listed, so that
+    # adding a channel to `Lap` does not quietly leave this lap ragged.
+    truncated = replace(
+        lap,
+        **{
+            f.name: getattr(lap, f.name)[:-10]
+            for f in fields(lap)
+            if isinstance(getattr(lap, f.name), np.ndarray)
+        },
     )
     with pytest.raises(ValueError, match="different distance grids"):
         delta_curve(truncated, lap)

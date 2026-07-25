@@ -1,26 +1,76 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from race_master.analysis.metrics import analyse
 from race_master.analysis.reference import ReferenceLap
-from race_master.coaching.rules import Thresholds, TipTracker, evaluate_lap
-from race_master.coaching.tips import Cause, CoachingTip
+from race_master.coaching.rules import (
+    Thresholds,
+    TipTracker,
+    evaluate_lap,
+    evaluate_technique,
+)
+from race_master.coaching.tips import Cause, CoachingTip, TipKind
 from race_master.core.delta import delta_curve
 from race_master.core.lap import Lap
 
 
 def _tips(reference: ReferenceLap, lap: Lap) -> list[CoachingTip]:
     return evaluate_lap(
-        current=analyse(lap, reference.corners),
+        current=analyse(lap, reference.corners, reference.envelope),
         reference=reference.metrics,
         corners=reference.corners,
         delta=delta_curve(lap, reference.lap),
     )
 
 
-def test_a_lap_against_itself_produces_nothing(reference: ReferenceLap):
-    # The most important negative case. If the reference lap can criticise itself,
-    # every threshold is too tight and the overlay will be noise.
-    assert _tips(reference, reference.lap) == []
+def _relative(tips: list[CoachingTip]) -> list[CoachingTip]:
+    return [t for t in tips if t.kind is TipKind.RELATIVE]
+
+
+def test_a_lap_against_itself_produces_no_relative_tips(reference: ReferenceLap):
+    # The most important negative case. If the reference lap can criticise itself for
+    # being *inconsistent*, every threshold is too tight and the overlay will be noise.
+    assert _relative(_tips(reference, reference.lap)) == []
+
+
+def test_a_lap_against_itself_can_still_be_coached_on_technique(reference: ReferenceLap):
+    # The counterpart, and the reason this whole split exists: comparing a lap with
+    # itself cancels out every relative rule, but the car's limits do not cancel. If
+    # this ever returns nothing, absolute coaching has silently stopped working and
+    # the system is back to only measuring consistency.
+    tips = _tips(reference, reference.lap)
+    assert any(t.kind is TipKind.TECHNIQUE for t in tips)
+
+
+def test_a_flat_out_corner_is_never_told_to_use_more_grip(reference: ReferenceLap):
+    # Found on the first real session: at Spa the driver was flat through Blanchimont,
+    # whose grip-limited speed is higher than the car's top speed. Grip usage read 44%,
+    # and without the flat-out gate the coach would have spent every lap asking for
+    # speed that no amount of commitment can produce.
+    corner = reference.corners[0]
+    metrics = replace(
+        reference.metrics[0],
+        grip_used=0.44,
+        mean_throttle=1.0,
+        peak_brake=0.0,
+    )
+
+    assert evaluate_technique(corner, metrics, Thresholds()) == []
+    # ...and the same corner off the throttle is still coached, so the gate is the
+    # throttle and not something incidental to the fixture.
+    lifted = replace(metrics, mean_throttle=0.4)
+    assert any(
+        t.cause is Cause.GRIP_UNUSED for t in evaluate_technique(corner, lifted, Thresholds())
+    )
+
+
+def test_technique_tips_never_claim_a_time_cost(reference: ReferenceLap, slow_laps: list[Lap]):
+    # Converting unused grip into seconds needs a minimum-lap-time solve this project
+    # does not have. A number here would look authoritative and be invented.
+    for tip in _tips(reference, slow_laps[0]):
+        if tip.kind is TipKind.TECHNIQUE:
+            assert tip.time_lost is None
 
 
 def test_injected_mistakes_are_all_diagnosed(reference: ReferenceLap, slow_laps: list[Lap]):
@@ -33,20 +83,29 @@ def test_injected_mistakes_are_all_diagnosed(reference: ReferenceLap, slow_laps:
 def test_tips_are_ranked_by_time_cost(reference: ReferenceLap, slow_laps: list[Lap]):
     # Ranking by seconds rather than by how wrong something looks is what stops the
     # overlay shouting about a dramatic error in a corner that costs nothing.
-    tips = _tips(reference, slow_laps[0])
-    assert tips == sorted(tips, key=lambda t: t.time_lost, reverse=True)
+    tips = _relative(_tips(reference, slow_laps[0]))
+    assert tips == sorted(tips, key=lambda t: t.time_lost or 0.0, reverse=True)
+
+
+def test_relative_tips_come_before_technique_tips(reference: ReferenceLap, slow_laps: list[Lap]):
+    # "You were slower than usual here" is the more urgent reading, and the two are
+    # not comparable anyway — one is ranked in seconds, the other has no seconds.
+    kinds = [t.kind for t in _tips(reference, slow_laps[0])]
+    assert kinds == sorted(kinds, key=lambda k: k is TipKind.TECHNIQUE)
 
 
 def test_corners_that_cost_nothing_are_skipped(reference: ReferenceLap, slow_laps: list[Lap]):
     strict = Thresholds(min_time_lost=1e9)
     tips = evaluate_lap(
-        current=analyse(slow_laps[0], reference.corners),
+        current=analyse(slow_laps[0], reference.corners, reference.envelope),
         reference=reference.metrics,
         corners=reference.corners,
         delta=delta_curve(slow_laps[0], reference.lap),
         thresholds=strict,
     )
-    assert tips == []
+    # Only the relative rules answer to time lost. Technique rules must survive this,
+    # because on a lap that lost nothing they are the only thing left to say.
+    assert _relative(tips) == []
 
 
 def test_messages_name_the_corner_and_the_number(reference: ReferenceLap, slow_laps: list[Lap]):
@@ -82,3 +141,15 @@ class TestTipTracker:
         tracker = TipTracker(min_laps=1, limit=3)
         tips = [self._tip(i, Cause.APEX_SLOW) for i in range(1, 8)]
         assert len(tracker.update(tips)) == 3
+
+    def test_a_flood_of_relative_tips_cannot_bury_the_technique_one(self):
+        # A single bad corner can produce five relative tips. Under one shared cap they
+        # would push technique advice off the overlay for the whole session — and on a
+        # clean lap technique advice is the only advice there is.
+        tracker = TipTracker(min_laps=1, limit=2, technique_limit=1)
+        flood = [self._tip(i, Cause.APEX_SLOW) for i in range(1, 8)]
+        technique = CoachingTip(corner_number=3, cause=Cause.GRIP_UNUSED, magnitude=70.0)
+
+        shown = tracker.update([*flood, technique])
+        assert technique in shown
+        assert sum(t.kind is TipKind.RELATIVE for t in shown) == 2

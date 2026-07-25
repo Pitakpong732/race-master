@@ -1,3 +1,9 @@
 # Normalise line endings so the repo stays clean across the macOS + Windows
 # split this project is developed on. Text files are stored LF in the repo.
 * text=auto eol=lf
+
+# Except batch files, which cmd.exe parses line by line and mis-reads with LF endings:
+# a `rem` comment becomes the command `re` followed by `m`, and the launcher dies with
+# "'m' is not recognized". Checked out CRLF so a fresh clone gets a working launcher.
+*.bat text eol=crlf
+*.cmd text eol=crlf

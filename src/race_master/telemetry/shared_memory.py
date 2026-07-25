@@ -62,6 +62,14 @@ _MAX_READ_FAILURES = 2000
 session as gone and stop iterating. A torn read is normal; thousands in a row means
 the writer has stopped — the game closed, or dropped back to the monitor."""
 
+_LAP_DIST_BEHIND_LINE = 0.05
+"""Fraction of a lap a car may legitimately report *behind* the timing line.
+
+Grid slots and pit exits sit before it, so `mLapDist` is negative there. Kept as a
+fraction of track length rather than a fixed metre count because the grid at Le Mans
+stretches much further back than the one at a short circuit. Generous enough for any
+real starting position, tight enough that a mis-decoded field still fails."""
+
 _MIN_TRACK_LENGTH = 200.0
 """Metres. Below this the scoring buffer almost certainly holds no live session — an
 empty (zeroed) mapping reads as track length 0, and Windows hands out a zero-filled
@@ -499,6 +507,16 @@ def probe() -> int:
             ("speed under 150 m/s", 0.0 <= snapshot.speed < 150.0, snapshot.speed),
             ("gear in -1..9", -1 <= snapshot.gear <= 9, snapshot.gear),
             ("rpm under 20000", 0.0 <= snapshot.rpm < 20000.0, snapshot.rpm),
+            # Corner detection rests entirely on this one field: `corners.py` segments
+            # a lap by curvature (a_lat / v^2) and nothing else. Read it wrong and no
+            # corner is ever found, so no metric is computed and no tip can fire — an
+            # overlay that runs all session and says nothing, with every other check
+            # here passing. 60 m/s^2 is ~6g, beyond any road car on any circuit.
+            (
+                "lateral accel under 60 m/s²",
+                abs(snapshot.local_accel_x) < 60.0,
+                snapshot.local_accel_x,
+            ),
             ("track name is text", snapshot.track_name.isprintable(), snapshot.track_name),
             ("car name is text", snapshot.vehicle_name.isprintable(), snapshot.vehicle_name),
             (
@@ -506,9 +524,17 @@ def probe() -> int:
                 _MIN_TRACK_LENGTH <= scoring.track_length <= 30_000.0,
                 scoring.track_length,
             ),
+            # Negative on purpose at the bottom end: `mLapDist` is measured from the
+            # timing line, so a car on the grid or leaving the pits sits *behind* it and
+            # reports a small negative. Requiring >= 0 made this fail on a correctly
+            # decoded stationary car and print "the struct layout does not match this
+            # build" — a diagnostic that lies is worse than none, because the next time
+            # the layout really does shift nobody will believe it.
             (
-                "lap dist in 0..track len",
-                0.0 <= scoring.lap_distance <= scoring.track_length + 10.0,
+                "lap dist within track",
+                -_LAP_DIST_BEHIND_LINE * scoring.track_length
+                <= scoring.lap_distance
+                <= scoring.track_length + 10.0,
                 scoring.lap_distance,
             ),
             ("num vehicles >= 1", scoring.num_vehicles >= 1, scoring.num_vehicles),
@@ -543,7 +569,10 @@ def probe() -> int:
             return 1
         print(
             "\nLayout looks correct. Drive a lap and re-run to confirm values track your "
-            "inputs, and that lap distance climbs then wraps to ~0 at the line."
+            "inputs, and that lap distance climbs then wraps to ~0 at the line.\n"
+            "Re-run once mid-corner too: this is a single snapshot, so it can only bound "
+            "lateral accel, not prove it moves — and a field stuck at zero would silently "
+            "cost you every corner."
         )
         return 0
     finally:
@@ -574,6 +603,7 @@ class SharedMemorySource:
             self._scoring.close()
             raise
         self._closed = False
+        self._released = False
 
         # Scoring first: it is what decides who the player is. Only with an mID in
         # hand is there a defensible way to pick an entry out of the telemetry array.
@@ -621,6 +651,15 @@ class SharedMemorySource:
         the distance grid. Blocks (via short sleeps) between ticks, as the protocol
         allows — a live source is paced by the game, not the consumer.
         """
+        try:
+            yield from self._frames()
+        finally:
+            # The mappings are released here, on the thread that has been reading them.
+            # `stop()` may be called from another thread and deliberately leaves them
+            # alone, because unmapping under an in-flight `from_buffer_copy` raises.
+            self._release()
+
+    def _frames(self) -> Iterator[TelemetryFrame]:
         last_et = -1.0
         failures = 0
         while not self._closed:
@@ -647,7 +686,25 @@ class SharedMemorySource:
             last_et = tel.elapsed_time
             yield _frame_from(tel, scoring.lap_distance)
 
-    def close(self) -> None:
+    def stop(self) -> None:
+        """Ask iteration to end. Callable from another thread; releases nothing.
+
+        The loop above spends almost all its time asleep waiting for the game's next
+        physics tick, and returns to the consumer only when one arrives. A paused game,
+        or one dropped back to the monitor, never sends another — so a consumer that
+        can only bail out *between* frames never gets the chance. That is not
+        hypothetical: it is what stranded a real recording's final flush, and only the
+        periodic checkpoints in `RecordingSource` saved the laps already driven.
+        """
         self._closed = True
+
+    def _release(self) -> None:
+        if self._released:
+            return
+        self._released = True
         self._telemetry.close()
         self._scoring.close()
+
+    def close(self) -> None:
+        self.stop()
+        self._release()

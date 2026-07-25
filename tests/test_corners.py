@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from race_master.analysis.corners import curvature, detect_corners
@@ -42,28 +44,14 @@ def test_curvature_ignores_a_stationary_car(fast_laps: list[Lap]):
     # v^2 in the denominator explodes near zero speed and would invent a corner in
     # the pit box, so speed is floored before the division.
     lap = fast_laps[0]
-    parked = Lap(
-        lap_number=lap.lap_number,
-        distance=lap.distance,
-        time=lap.time,
-        speed=np.zeros_like(lap.speed),
-        throttle=lap.throttle,
-        brake=lap.brake,
-        steering=lap.steering,
-        lateral_accel=lap.lateral_accel,
-    )
+    parked = replace(lap, speed=np.zeros_like(lap.speed))
     assert np.all(np.isfinite(curvature(parked)))
 
 
 def test_a_straight_produces_no_corners(fast_laps: list[Lap]):
     lap = fast_laps[0]
-    flat = Lap(
-        lap_number=lap.lap_number,
-        distance=lap.distance,
-        time=lap.time,
-        speed=lap.speed,
-        throttle=lap.throttle,
-        brake=lap.brake,
+    flat = replace(
+        lap,
         steering=np.zeros_like(lap.steering),
         lateral_accel=np.zeros_like(lap.lateral_accel),
     )

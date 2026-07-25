@@ -17,6 +17,7 @@ will not be visible, so tell the user rather than trying to work around it.
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Iterator
 
@@ -35,11 +36,20 @@ QFont treats that as one family name — so this must go through setFamilies()."
 _AHEAD = QColor(80, 220, 120)
 _BEHIND = QColor(240, 90, 90)
 _TEXT = QColor(235, 235, 235)
+_MUTED = QColor(150, 150, 155)
+"""Status text. Dimmer than a tip on purpose — it must be readable at a glance but
+must never compete with actual coaching for the driver's attention."""
+
 _PANEL = QColor(12, 12, 14, 190)
 
 DELTA_FULL_SCALE = 1.0
 """Seconds at which the delta bar is fully extended. Beyond ~1s the driver has a
 bigger problem than the bar can usefully express."""
+
+_SHUTDOWN_TIMEOUT_MS = 5000
+"""How long to wait for the telemetry worker to finish after the window closes.
+Bounded rather than infinite: a wedged source must not leave a windowless process
+running on the rig, and 5s is far longer than flushing a session's frames takes."""
 
 OVERLAY_SIZE = (660, 210)
 TOP_MARGIN = 24
@@ -63,6 +73,18 @@ class TelemetryWorker(QThread):
         self._source = source
         self._engine = engine
         self._realtime = realtime
+
+    def stop(self) -> None:
+        """Shut the worker down from the GUI thread.
+
+        `requestInterruption` alone is not enough: it is only read between frames, and
+        a live source returns to this loop only when the game produces the next physics
+        tick. A paused game, or one back on the monitor screen, never produces one — so
+        the worker stays inside the source and the session's final flush never runs.
+        `stop()` on the source is the half of shutdown that may cross threads.
+        """
+        self.requestInterruption()
+        self._source.stop()
 
     def run(self) -> None:
         started = time.perf_counter()
@@ -101,6 +123,12 @@ class Overlay(QWidget):
         # persisted the window still has to be movable by hand, so this is the right
         # trade for now; click-through belongs with saved geometry, not before it.
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        # Qt clears WA_QuitOnClose for Qt.Tool windows, treating them as transient
+        # helpers of some *other* window this app does not have. Left alone, closing
+        # the overlay leaves `exec()` spinning on a process with nothing on screen:
+        # aboutToQuit never fires, the worker is never interrupted, and a recording
+        # in progress is never written. Verified against PySide6 6.11.
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
         self.resize(*OVERLAY_SIZE)
         self._place_top_centre()
         self._state: RenderState | None = None
@@ -182,10 +210,26 @@ class Overlay(QWidget):
         metrics = QFontMetrics(painter.font())
         width = self.width() - 88
         y = 76
+
+        if not state.tips:
+            # An empty panel is how a crashed overlay looks too, and that is the
+            # reading a driver defaults to. Say what is being waited for instead.
+            if state.status is not None:
+                painter.setPen(_MUTED)
+                painter.drawText(
+                    12, y, self.width() - 24, 20, Qt.AlignmentFlag.AlignLeft, state.status
+                )
+            return
+
         for tip in state.tips:
-            painter.setPen(_BEHIND)
-            painter.drawText(12, y, 64, 20, Qt.AlignmentFlag.AlignLeft, f"-{tip.time_lost:.2f}s")
-            painter.setPen(_TEXT)
+            # Technique tips have no seconds attached and none is invented for them, so
+            # they are labelled by kind instead. Dimmer, too: "there is more here you
+            # have never taken" is worth reading, but not over "you just lost time".
+            technique = tip.time_lost is None
+            painter.setPen(_MUTED if technique else _BEHIND)
+            label = "เทคนิค" if technique else f"-{tip.time_lost:.2f}s"
+            painter.drawText(12, y, 64, 20, Qt.AlignmentFlag.AlignLeft, label)
+            painter.setPen(_MUTED if technique else _TEXT)
             # Elide rather than clip: a tip cut mid-word reads as a rendering bug, and
             # message length varies with the magnitude formatted into it.
             text = metrics.elidedText(tip.message, Qt.TextElideMode.ElideRight, width)
@@ -209,7 +253,7 @@ def run(source: TelemetrySource, engine: CoachEngine, realtime: bool = True) -> 
     overlay = Overlay()
     worker = TelemetryWorker(source, engine, realtime)
     worker.state_ready.connect(overlay.apply)
-    app.aboutToQuit.connect(worker.requestInterruption)
+    app.aboutToQuit.connect(worker.stop)
     overlay.show()
 
     # Say where it is. A successful launch and a silent failure look identical from
@@ -227,4 +271,22 @@ def run(source: TelemetrySource, engine: CoachEngine, realtime: bool = True) -> 
     )
 
     worker.start()
-    return app.exec()
+    code = app.exec()
+
+    # Join before returning. `aboutToQuit` only *requests* interruption, so without
+    # this the process tears down while the worker is still inside `source.close()` —
+    # which for a recording session is where the .npz is actually written. A session
+    # that has already been driven cannot be driven again, so losing it there is the
+    # most expensive failure this file can have.
+    if not worker.wait(_SHUTDOWN_TIMEOUT_MS):
+        # Say so rather than exiting quietly. This timing out means the final flush did
+        # not run, so a recording is short by whatever came after its last checkpoint —
+        # and the user is the only one who can decide whether those laps mattered.
+        print(
+            "The telemetry thread did not stop within "
+            f"{_SHUTDOWN_TIMEOUT_MS // 1000}s. A recording from this session is missing "
+            "everything after its last checkpoint.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return code

@@ -30,6 +30,10 @@ class Lap:
     brake: np.ndarray
     steering: np.ndarray
     lateral_accel: np.ndarray
+    longitudinal_accel: np.ndarray
+    """Positive = speeding up. Carried so that `analysis/grip.py` can measure how much
+    of the tyres' combined grip was actually used; the two accelerations are only
+    meaningful together."""
 
     @property
     def lap_time(self) -> float:
@@ -58,15 +62,30 @@ class LapRecorder:
         self._grid = distance_grid(track_length, spacing)
         self._min_coverage = min_coverage
         self._buffer: list[TelemetryFrame] = []
+        self._crossed = False
 
     @property
     def grid(self) -> np.ndarray:
         return self._grid
 
+    @property
+    def crossed_line(self) -> bool:
+        """Whether the most recent `push` crossed the start/finish line.
+
+        Distinct from `push` returning a `Lap`, because a crossing and a *usable* lap
+        are different events: an out-lap, or one where the driver reset to the pits,
+        ends at the line like any other and is then discarded for coverage. Callers
+        holding per-lap state of their own — the engine's lap clock, for one — must
+        reset on the crossing, not on the lap, or that state leaks into the next lap
+        and every time measured against it is wrong.
+        """
+        return self._crossed
+
     def push(self, frame: TelemetryFrame) -> Lap | None:
         """Feed one frame. Returns the completed lap on the frame that ends it."""
         completed = None
-        if self._buffer and self._crossed_line(frame):
+        self._crossed = bool(self._buffer) and self._crossed_line(frame)
+        if self._crossed:
             completed = self._build()
             self._buffer = []
         self._buffer.append(frame)
@@ -105,6 +124,7 @@ class LapRecorder:
             brake=column("brake"),
             steering=column("steering"),
             lateral_accel=column("lateral_accel"),
+            longitudinal_accel=column("longitudinal_accel"),
         )
 
 

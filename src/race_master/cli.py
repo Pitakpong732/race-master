@@ -16,7 +16,7 @@ from race_master.analysis.reference import ReferenceLap, ReferenceStore
 from race_master.core.lap import laps_from
 from race_master.engine import CoachEngine
 from race_master.telemetry.frame import SessionInfo
-from race_master.telemetry.session_file import RecordingSource, ReplaySource
+from race_master.telemetry.session_file import RecordingSource, ReplaySource, default_path
 from race_master.telemetry.source import TelemetrySource
 from race_master.telemetry.synthetic import DriverModel, SyntheticSource
 
@@ -38,9 +38,14 @@ def _headless(source: TelemetrySource, engine: CoachEngine) -> int:
             continue
         print(f"lap {lap - 1}  {state.last_lap_time:6.2f}s")
         for tip in state.tips:
-            print(f"   -{tip.time_lost:.2f}s  {tip.message}")
-        if not state.tips:
-            print("   (ยังไม่พบจุดที่เสียเวลาซ้ำ ๆ)")
+            # Technique tips have no seconds and none is invented for them, so they are
+            # labelled by kind. A zero here would read as "this costs nothing".
+            cost = f"-{tip.time_lost:.2f}s" if tip.time_lost is not None else "  เทคนิค"
+            print(f"   {cost}  {tip.message}")
+        if not state.tips and state.status is not None:
+            # Same explanation the overlay shows, from the same field — two wordings
+            # of "nothing to say yet" would drift apart the first time one changed.
+            print(f"   ({state.status})")
     return 0
 
 
@@ -101,8 +106,23 @@ def main(argv: list[str] | None = None) -> int:
     replay = sub.add_parser("replay", help="run against a recorded session")
     replay.add_argument("file", type=Path)
 
+    inspect = sub.add_parser("analyse", help="dump corners, metrics and tips for a recording")
+    inspect.add_argument("file", type=Path)
+    inspect.add_argument(
+        "--metrics",
+        action="store_true",
+        help="also print the per-corner metric table each rule compares",
+    )
+
     capture = sub.add_parser("record", help="capture a live session to disk")
-    capture.add_argument("file", type=Path)
+    capture.add_argument(
+        "file",
+        type=Path,
+        nargs="?",
+        help="where to write the session. Omit to name it after the track and the "
+        "current time, under sessions/ — which is what a desktop launcher should do, "
+        "since reusing a path overwrites the previous recording.",
+    )
 
     sub.add_parser("live", help="run against Le Mans Ultimate (Windows)")
     sub.add_parser("probe", help="verify the shared-memory layout against a running game")
@@ -113,6 +133,11 @@ def main(argv: list[str] | None = None) -> int:
         from race_master.telemetry.shared_memory import probe
 
         return probe()
+
+    if args.command == "analyse":
+        from race_master.report import report
+
+        return report(args.file, show_metrics=args.metrics)
 
     if args.command == "demo":
         driver = DriverModel(apex_scale=args.apex_scale, coast_distance=args.coast, brake=10.0)
@@ -134,7 +159,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.command == "record":
-        source = RecordingSource(source, args.file)
+        # Resolved only now, because the default name uses the track and the track is
+        # not known until the game has been read.
+        path = args.file or default_path(source.session)
+        print(f"recording to {path}", flush=True)
+        source = RecordingSource(source, path)
     return _drive(source, args)
 
 

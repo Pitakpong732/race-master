@@ -88,11 +88,18 @@ Three things went wrong first, and each left a mark on the code:
 3. **The player was at index 18, not 0.** Telemetry slot 0 held an AI car ("Garage
    59", `mID=1`). Slot 0 is not a fallback worth having — in any race it is wrong.
 
-Still open: these offsets are confirmed for one build of LMU on one date. And
-`lateral_accel`'s sign convention has *not* been checked against a real corner yet —
-watch during step 4 that left corners come out positive, and that lap distance climbs
-monotonically then wraps to ~0 at the line. The mapping in
-`shared_memory._frame_from` documents which axis was assumed.
+Still open: these offsets are confirmed for one build of LMU on one date.
+
+**`lateral_accel`'s sign is now settled** (2026-07-25, first real recording). Segmenting
+a recorded Spa lap produced a map that matches the circuit: La Source right, Pouhon and
+Blanchimont left, Bus Stop last. `corners.py` calls positive curvature a left corner, so
+that map is only correct if positive a_lat is a left turn — which is what
+`shared_memory._frame_from` assumed and `synthetic.py` emits. The odd one out was
+`frame.py`'s docstring, which claimed the opposite and has been corrected. No code moved.
+
+That segmentation is also the cheapest end-to-end check available: a recording whose
+corner map does not look like the circuit means the pipeline is wrong somewhere above
+it, and `race-master analyse <file>` prints the map in a couple of seconds.
 
 ## 4. Record real sessions
 
