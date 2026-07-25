@@ -1,0 +1,3 @@
+# Normalise line endings so the repo stays clean across the macOS + Windows
+# split this project is developed on. Text files are stored LF in the repo.
+* text=auto eol=lf

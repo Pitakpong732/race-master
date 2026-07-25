@@ -1,0 +1,102 @@
+"""The lap everything is measured against.
+
+A `ReferenceLap` bundles a lap with its corner segmentation and metrics, so the
+segmentation is computed once and shared by every comparison against it.
+
+Persistence stores only the lap arrays. Corners and metrics are re-derived on load
+because detection is deterministic — caching them would just create a way for a
+stored segmentation to drift out of sync with a tuned threshold.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from race_master.analysis.corners import Corner, detect_corners
+from race_master.analysis.metrics import CornerMetrics, analyse
+from race_master.core.lap import Lap
+
+_ARRAYS = ("distance", "time", "speed", "throttle", "brake", "steering", "lateral_accel")
+
+
+@dataclass(frozen=True)
+class ReferenceLap:
+    lap: Lap
+    corners: list[Corner]
+    metrics: list[CornerMetrics]
+
+    @classmethod
+    def from_lap(cls, lap: Lap) -> ReferenceLap:
+        corners = detect_corners(lap)
+        return cls(lap=lap, corners=corners, metrics=analyse(lap, corners))
+
+    @property
+    def lap_time(self) -> float:
+        return self.lap.lap_time
+
+
+class BestLapSelector:
+    """Keeps the fastest lap seen this session as the reference.
+
+    Deliberately naive: the driver's own best clean lap is the reference that
+    produces advice they can actually act on. Comparing a novice against an alien's
+    lap yields deltas so large that every corner looks equally wrong.
+    """
+
+    def __init__(self, initial: ReferenceLap | None = None) -> None:
+        self._best = initial
+
+    @property
+    def reference(self) -> ReferenceLap | None:
+        return self._best
+
+    def offer(self, lap: Lap) -> bool:
+        """Returns True if this lap became the new reference."""
+        if self._best is None or lap.lap_time < self._best.lap_time:
+            self._best = ReferenceLap.from_lap(lap)
+            return True
+        return False
+
+
+def _key(track: str, vehicle: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", f"{track}__{vehicle}".lower()).strip("-")
+
+
+class ReferenceStore:
+    """Per-(track, car) reference laps on disk.
+
+    Keyed by both because a reference from a different car is worse than none: the
+    braking points and apex speeds belong to a machine the driver is not in.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def path(self, track: str, vehicle: str) -> Path:
+        return self._root / f"{_key(track, vehicle)}.npz"
+
+    def save(self, track: str, vehicle: str, reference: ReferenceLap) -> Path:
+        path = self.path(track, vehicle)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lap = reference.lap
+        np.savez_compressed(
+            path,
+            lap_number=lap.lap_number,
+            **{name: getattr(lap, name) for name in _ARRAYS},
+        )
+        return path
+
+    def load(self, track: str, vehicle: str) -> ReferenceLap | None:
+        path = self.path(track, vehicle)
+        if not path.exists():
+            return None
+        with np.load(path, allow_pickle=False) as data:
+            lap = Lap(
+                lap_number=int(data["lap_number"]),
+                **{name: data[name] for name in _ARRAYS},
+            )
+        return ReferenceLap.from_lap(lap)

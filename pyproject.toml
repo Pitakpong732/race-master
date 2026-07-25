@@ -1,0 +1,49 @@
+[project]
+name = "race-master"
+version = "0.1.0"
+description = "Real-time driving-coach overlay for Le Mans Ultimate"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+overlay = [
+    "PySide6>=6.6",
+]
+
+[project.scripts]
+race-master = "race_master.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "pyright>=1.1.380",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/race_master"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "NPY"]
+
+[tool.pyright]
+include = ["src/race_master"]
+pythonVersion = "3.11"
+# "standard", not "strict": numpy's own stubs return partially-unknown types from
+# almost every call, so strict mode reports thousands of errors about numpy rather
+# than about this codebase, and the real defects drown.
+typeCheckingMode = "standard"
