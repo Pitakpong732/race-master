@@ -4,21 +4,30 @@ Le Mans Ultimate is built on the rFactor 2 engine and exposes the same internals
 plugin interface, so the community `rF2 Shared Memory Map Plugin` (The Iron Wolf)
 is the access path. The user must install it into LMU's `Plugins/` directory.
 
->>> LAYOUT WARNING <<<
 A wrong offset here does not crash — it silently yields plausible-looking garbage,
-which would poison every number downstream. Two levels of verification apply:
+which would poison every number downstream. Three levels of verification apply, and
+as of 2026-07-25 all three have been done:
 
-1. Field order, types and sizes were cross-checked (2026-07-25) against LMU's own
-   shipped SDK header, `Support/SharedMemoryInterface/InternalsPlugin.hpp`, which is
+1. Field order, types and sizes were cross-checked against LMU's own shipped SDK
+   header, `Support/SharedMemoryInterface/InternalsPlugin.hpp`, which is
    `#pragma pack(4)` — matching `_pack_ = 4` here. `TelemInfoV01`, `ScoringInfoV01`
    and `VehicleScoringInfoV01` there agree field-for-field with the structs below for
    every field this code reads. (Their *tails* have been repurposed into named fields
    in newer builds — e.g. `mSteamID`/`mVehFilename` where classic rF2 had padding —
    but the overall struct sizes are preserved, so the strides still hold.)
-2. That the plugin actually *populates* the `$rFactor2SMMP_*$` buffers on this build
-   is NOT verified in code. Run `race-master probe` on the sim rig before trusting
-   live output — it sanity-checks decoded physics (pedals in 0..1, sane speed, lap
-   distance within track length, real text names) and reports drift.
+2. Struct sizes and derived offsets are asserted in `tests/test_shared_memory.py`, so
+   a retyped or reordered field trips a test rather than reaching the game.
+3. VERIFIED ON-RIG against a running copy of LMU (2026-07-25, Spa-Francorchamps,
+   19-car session). Both buffers were strided end-to-end and every entry decoded
+   correctly: driver names, vehicle names, lap distance, throttle, brake, gear and
+   RPM were all sane for all 19 cars, `ScoringInfo.mTrackName` read
+   "Circuit de Spa-Francorchamps" at `SCORING_INFO_OFFSET`, and track length came
+   back as 6981.6 m. The telemetry element stride was *measured* (see
+   `VEHICLE_TELEMETRY_SIZE`) rather than inferred.
+
+What is still not pinned down is other LMU builds: these offsets are confirmed for
+the build current on that date only. `race-master probe` re-checks them in a few
+seconds and should be re-run after a game update.
 """
 
 from __future__ import annotations
@@ -59,7 +68,13 @@ class VehicleTelemetry(ctypes.Structure):
 
     Truncated on purpose: reading a prefix is safe as long as the prefix layout is
     right, and it keeps the surface that needs verifying small. Extend it when a
-    later field (tyre temps, ride height) is actually needed.
+    later field (tyre temps, ride height) is actually needed. Everything past the
+    driver inputs is wheel/tyre data this coach does not read.
+
+    Truncation costs nothing now that `VEHICLE_TELEMETRY_SIZE` gives the true element
+    stride: the array is addressable without transcribing the ~1.4 KB of wheel structs
+    that make up the rest of each entry. On-rig confirmation that this prefix is right:
+    `mTrackName` landed at +96, exactly where the field order below puts it.
     """
 
     _pack_ = 4
@@ -90,20 +105,30 @@ class VehicleTelemetry(ctypes.Structure):
 
 
 VEHICLE_ARRAY_OFFSET = ctypes.sizeof(BufferHeader)
-"""Byte offset of `mVehicles[0]` within the telemetry buffer.
+"""Byte offset of `mVehicles[0]` within the telemetry buffer."""
 
-Because `VehicleTelemetry` above is a *truncated* view, we cannot stride through
-the vehicle array — the real element size is much larger than `sizeof(VehicleTelemetry)`.
-Only index 0 is addressable.
+VEHICLE_TELEMETRY_SIZE = 1888
+"""Byte stride between entries in the telemetry vehicle array.
 
-That is acceptable for a driving coach, which cares about the local player, but it
-assumes the player sits at index 0. `SharedMemorySource` no longer trusts that
-blindly: it reads the authoritative player entry from the *scoring* buffer (below)
-and refuses to run if telemetry index 0 is a different car (`mID` mismatch), rather
-than silently coaching on someone else's inputs. The full fix, if that ever fires,
-is to transcribe the whole rF2VehicleTelemetry struct so the telemetry array can be
-strided and matched by `mID` too.
+This is `sizeof(rF2VehicleTelemetry)`, NOT `sizeof(VehicleTelemetry)` above — the
+struct here is a deliberately truncated prefix, so its own size says nothing about
+where the next element starts.
+
+MEASURED on the sim rig (2026-07-25) rather than transcribed: the value was recovered
+from a live 19-car session by locating successive `mID`/`mTrackName` fields in the raw
+buffer, then confirmed by striding all 19 entries and checking every one decoded to
+sane physics and real driver names.
+
+This is what makes the player addressable at all. That session put the local player
+at **index 18**, with an AI car ("Garage 59") at index 0 — so the earlier assumption
+that the player sits at slot 0 is not merely fragile, it is wrong in any normal race.
+`SharedMemorySource` now strides this array and matches on `mID` against the scoring
+buffer's player entry.
 """
+
+TELEMETRY_BUFFER_SIZE = VEHICLE_ARRAY_OFFSET + MAX_VEHICLES * VEHICLE_TELEMETRY_SIZE
+"""Full size of `$rFactor2SMMP_Telemetry$`: the plugin always allocates the whole
+`MAX_VEHICLES` array regardless of how many cars are in the session."""
 
 
 # --------------------------------------------------------------------------- #
@@ -115,8 +140,9 @@ strided and matched by `mID` too.
 # (not truncated like VehicleTelemetry) because we must stride the vehicle array to
 # find the player, which needs the real element size.
 #
-# The same >>> LAYOUT WARNING <<< applies: verified by arithmetic against the plugin
-# headers, not yet against a running game. `race-master probe` is the check.
+# Both offsets below were confirmed on-rig: `SCORING_INFO_OFFSET = 12` put
+# `mTrackName` on "Circuit de Spa-Francorchamps", and the 584-byte stride walked all
+# 19 vehicles with correct names and lap distances.
 #
 # NOTE ON `long`: the plugin is built with MSVC on Win64 (LLP64), where `long` is
 # 4 bytes. Every `long` field below is therefore `c_int`, not `c_long` (which is 8
@@ -248,3 +274,5 @@ SCORING_VEHICLE_ARRAY_OFFSET = SCORING_INFO_OFFSET + ctypes.sizeof(ScoringInfo)
 # these change and the guard fails before a wrong offset ever reaches the game.
 SCORING_INFO_SIZE = 548
 VEHICLE_SCORING_SIZE = 584
+
+SCORING_BUFFER_SIZE = SCORING_VEHICLE_ARRAY_OFFSET + MAX_VEHICLES * VEHICLE_SCORING_SIZE

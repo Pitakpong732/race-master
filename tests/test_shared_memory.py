@@ -12,7 +12,12 @@ from __future__ import annotations
 import ctypes
 
 from race_master.telemetry import rf2_structs as rf2
-from race_master.telemetry.shared_memory import TelemetrySnapshot, _frame_from, _select_player
+from race_master.telemetry.shared_memory import (
+    TelemetrySnapshot,
+    _find_by_id,
+    _frame_from,
+    _select_player,
+)
 
 
 def _snapshot(**overrides: float | int | str) -> TelemetrySnapshot:
@@ -48,11 +53,41 @@ def test_struct_sizes_match_the_plugin_layout():
 def test_buffer_offsets_are_consistent():
     # The telemetry vehicle array follows a 16-byte header (begin/end/hint/count);
     # scoring has no count in its header, so its info block starts at 12, and the
-    # vehicle array right after the info struct.
+    # vehicle array right after the info struct. Both were confirmed on-rig against a
+    # running LMU on 2026-07-25.
     assert rf2.VEHICLE_ARRAY_OFFSET == 16
     assert rf2.SCORING_INFO_OFFSET == 12
     expected_vehicle_offset = rf2.SCORING_INFO_OFFSET + ctypes.sizeof(rf2.ScoringInfo)
     assert expected_vehicle_offset == rf2.SCORING_VEHICLE_ARRAY_OFFSET
+
+
+def test_telemetry_stride_is_not_the_size_of_our_truncated_view():
+    # VehicleTelemetry is a prefix — it stops at the driver inputs and omits ~1.4 KB of
+    # wheel data. Striding the array by sizeof(VehicleTelemetry) would therefore walk
+    # into the middle of entry 0 and decode garbage that still parses. The stride is a
+    # separate constant, measured against a running game, and must stay that way.
+    assert rf2.VEHICLE_TELEMETRY_SIZE == 1888
+    assert ctypes.sizeof(rf2.VehicleTelemetry) < rf2.VEHICLE_TELEMETRY_SIZE
+
+
+def test_buffer_sizes_cover_the_whole_vehicle_array():
+    # The plugin allocates all MAX_VEHICLES slots regardless of session size, so these
+    # are the sizes the mappings must be opened at — too large and MapViewOfFile fails.
+    assert rf2.TELEMETRY_BUFFER_SIZE == 16 + 128 * 1888
+    assert rf2.SCORING_BUFFER_SIZE == rf2.SCORING_VEHICLE_ARRAY_OFFSET + 128 * 584
+
+
+def test_find_by_id_locates_a_player_that_is_not_at_index_zero():
+    # The regression this guards is real, not hypothetical: on the rig the local driver
+    # sat at telemetry index 18 of 19, with an AI car at index 0. Anything that reaches
+    # for slot 0 coaches somebody else's pedals.
+    vehicles = [rf2.VehicleTelemetry(mID=i + 1) for i in range(19)]
+    assert _find_by_id(vehicles, vehicle_id=19) == 18
+
+
+def test_find_by_id_returns_none_when_the_car_has_left():
+    vehicles = [rf2.VehicleTelemetry(mID=10), rf2.VehicleTelemetry(mID=20)]
+    assert _find_by_id(vehicles, vehicle_id=30) is None
 
 
 def test_select_player_prefers_the_is_player_flag():

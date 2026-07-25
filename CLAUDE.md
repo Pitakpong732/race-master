@@ -14,22 +14,24 @@ Coaching messages are Thai; code and docs are English.
 
 ## Status
 
-The pipeline is complete and tested from `TelemetryFrame` onwards. Live acquisition
-is now **written but not yet verified against the game**:
+The pipeline is complete and tested from `TelemetryFrame` onwards, and live
+acquisition now **works against the real game** — verified 2026-07-25 on a 19-car
+session at Spa.
 
-- `telemetry/rf2_structs.py` transcribes both the telemetry *and* scoring layouts
-  (`ScoringInfo`, `VehicleScoring`), but has **never been verified against a running
-  game**. A wrong offset returns plausible garbage, not an error. The struct *sizes*
-  are guarded by tests; the *offsets matching this build of LMU* are not — only
-  `race-master probe` on the rig can confirm that.
-- `SharedMemorySource` is implemented: it fuses telemetry inputs with the scoring
-  buffer's `mLapDist`, identifies the local player from scoring (rather than assuming
-  telemetry index 0), and refuses to run if the two buffers disagree on who the
-  player is.
+- `telemetry/rf2_structs.py` transcribes both the telemetry *and* scoring layouts.
+  Every offset the code reads was confirmed on-rig, and the telemetry element stride
+  (`VEHICLE_TELEMETRY_SIZE = 1888`) was *measured* there rather than inferred.
+- `SharedMemorySource` fuses telemetry inputs with the scoring buffer's `mLapDist`.
+  Both vehicle arrays are strided and the player is matched by `mID` — that rig run
+  had the human at telemetry index 18 behind an AI car, so no slot is assumed.
 
-The remaining work is all on-rig and is in `docs/windows-spike.md`: run `probe`,
-then `record` real sessions. Do that before more analysis work — every threshold in
-`coaching/rules.py` was tuned against generated laps, not real ones.
+A wrong offset still returns plausible garbage rather than an error, and these are
+confirmed for *one build* of LMU. `race-master probe` re-checks the whole layout in
+seconds and should be re-run after every game update.
+
+The next task is `record` — real laps, per `docs/windows-spike.md`. Do that before
+more analysis work: every threshold in `coaching/rules.py` was tuned against
+generated laps, and `lateral_accel`'s sign has still never met an actual corner.
 
 ## Commands
 

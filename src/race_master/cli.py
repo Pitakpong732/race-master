@@ -121,9 +121,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "replay":
         return _drive(ReplaySource(args.file), args)
 
-    from race_master.telemetry.shared_memory import SharedMemorySource
+    from race_master.telemetry.shared_memory import SharedMemorySource, SharedMemoryUnavailable
 
-    source: TelemetrySource = SharedMemorySource()
+    # `live` and `record` both start here, and this is where a misconfigured rig is
+    # caught. The exception already explains which buffer failed and points at `probe`;
+    # letting it propagate buries that under a traceback. Only this one type is caught —
+    # a genuine bug must still raise.
+    try:
+        source: TelemetrySource = SharedMemorySource()
+    except SharedMemoryUnavailable as exc:
+        print(f"{exc}", file=sys.stderr)
+        return 2
+
     if args.command == "record":
         source = RecordingSource(source, args.file)
     return _drive(source, args)

@@ -21,7 +21,7 @@ import time
 from collections.abc import Iterator
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPaintEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
 from race_master.engine import CoachEngine, RenderState
@@ -40,6 +40,11 @@ _PANEL = QColor(12, 12, 14, 190)
 DELTA_FULL_SCALE = 1.0
 """Seconds at which the delta bar is fully extended. Beyond ~1s the driver has a
 bigger problem than the bar can usefully express."""
+
+OVERLAY_SIZE = (660, 210)
+TOP_MARGIN = 24
+"""Pixels below the top of the screen. Far enough down to clear a maximised window's
+title bar, close enough to the top to sit above the car in a normal cockpit view."""
 
 
 def _font(size: int, bold: bool = False) -> QFont:
@@ -87,11 +92,37 @@ class Overlay(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        # Click-through would be better, but the window must stay draggable until
-        # position is persisted in settings.
-        self.resize(660, 210)
+        # Never take focus on show(). Without this, appearing over a borderless-windowed
+        # LMU pulls input focus off the game at the moment the overlay opens — which,
+        # mid-session, means the driver's inputs stop reaching the car.
+        #
+        # WindowDoesNotAcceptFocus would be stronger, but it also kills keyPressEvent
+        # (Escape to close) and makes the window awkward to drag. Until the position is
+        # persisted the window still has to be movable by hand, so this is the right
+        # trade for now; click-through belongs with saved geometry, not before it.
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.resize(*OVERLAY_SIZE)
+        self._place_top_centre()
         self._state: RenderState | None = None
         self._drag_origin = None
+
+    def _place_top_centre(self) -> None:
+        """Put the window somewhere the user can be told to look.
+
+        A frameless translucent Qt.Tool window with no geometry is placed by the window
+        manager, which on a multi-monitor rig can drop it on the wrong screen or behind
+        the game's own HUD — indistinguishable, from the driver's seat, from the overlay
+        never having started. Anchoring it to the primary screen makes "it did not
+        appear" mean something.
+        """
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:  # no display attached; show() will fail anyway
+            return
+        available = screen.availableGeometry()
+        self.move(
+            available.left() + (available.width() - self.width()) // 2,
+            available.top() + TOP_MARGIN,
+        )
 
     def apply(self, state: RenderState) -> None:
         self._state = state
@@ -180,5 +211,20 @@ def run(source: TelemetrySource, engine: CoachEngine, realtime: bool = True) -> 
     worker.state_ready.connect(overlay.apply)
     app.aboutToQuit.connect(worker.requestInterruption)
     overlay.show()
+
+    # Say where it is. A successful launch and a silent failure look identical from
+    # the driver's seat, and on the rig that ambiguity costs a whole session.
+    where = overlay.geometry()
+    print(
+        f"Overlay open at {where.x()},{where.y()} ({where.width()}x{where.height()}). "
+        "Drag to move, Escape to close.\n"
+        "It composites over LMU in borderless windowed mode only — in exclusive "
+        "fullscreen the window exists but stays invisible.",
+        # exec() below never returns until the window closes, so without an explicit
+        # flush this sits in the buffer for the whole session whenever stdout is a pipe
+        # rather than a terminal — precisely when someone is capturing a rig log.
+        flush=True,
+    )
+
     worker.start()
     return app.exec()
