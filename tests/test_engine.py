@@ -13,6 +13,7 @@ from race_master.coaching.tips import (
     LAP_STOPPED_NOT_COUNTED,
     WAITING_FOR_REFERENCE,
     Cause,
+    TipKind,
 )
 from race_master.core.lap import Lap, laps_from
 from race_master.engine import CoachEngine
@@ -80,8 +81,15 @@ def test_repeated_mistakes_reach_the_render_state(
 
     assert state is not None
     assert state.delta is not None and state.delta > 0
-    assert {tip.cause for tip in state.tips} & {Cause.BRAKE_EARLY, Cause.APEX_SLOW}
     assert all("โค้ง" in tip.message for tip in state.tips)
+
+    relative = [tip for tip in state.tips if tip.kind is TipKind.RELATIVE]
+    assert relative
+    # The generated driver coasts 30 m past every apex, so the exits are where this lap
+    # actually loses its time — 1.37s at the worst corner against 0.48s for braking
+    # early into it. What reaches the screen must be the expensive half, which is only
+    # true now that each half of a corner is costed separately.
+    assert relative[0].cause in {Cause.THROTTLE_LATE, Cause.COASTING, Cause.EXIT_SLOW}
 
 
 def test_a_personal_best_is_not_graded_against_itself(slow_driver: DriverModel):

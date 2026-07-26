@@ -31,11 +31,14 @@ from race_master.analysis.grip import at_limit_fraction, envelope_from, grip_usa
 from race_master.analysis.metrics import CornerMetrics, analyse
 from race_master.analysis.reference import ReferenceLap
 from race_master.coaching.rules import (
+    Phase,
     Thresholds,
     TipTracker,
     corner_cost,
     evaluate_lap,
     evaluate_technique,
+    phase_windows,
+    root_causes,
 )
 from race_master.coaching.tips import MS_TO_KMH, CoachingTip
 from race_master.core.delta import delta_curve
@@ -115,14 +118,33 @@ def _metric_table(
     return lines
 
 
-def _tip_lines(raw: list[CoachingTip], shown: list[CoachingTip]) -> list[str]:
+def _tip_lines(
+    raw: list[CoachingTip], shown: list[CoachingTip], roots: list[CoachingTip] | None = None
+) -> list[str]:
+    """Every rule that fired, marked with how far it got.
+
+    Three fates, and telling them apart is the whole job of this column while
+    thresholds are being tuned:
+
+    - `shown`   — survived everything and reached the driver.
+    - `sympt`   — fired, but `root_causes` judged it downstream of another tip in the
+                  same half of the same corner. A threshold change cannot make this
+                  one appear; fixing what caused it will make it stop firing.
+    - `—`       — a root cause that has not yet repeated across enough laps.
+    """
     if not raw:
         return ["    tips: none — no corner cost more than min_time_lost"]
 
     visible = {tip.key for tip in shown}
+    surviving = {tip.key for tip in roots} if roots is not None else visible
     lines = [f"    tips: {len(raw)} raw, {len(shown)} shown"]
     for tip in raw:
-        mark = "shown" if tip.key in visible else "  —  "
+        if tip.key in visible:
+            mark = "shown"
+        elif tip.key not in surviving:
+            mark = "sympt"
+        else:
+            mark = "  —  "
         # Technique tips carry no seconds and none is invented for them, so the column
         # is left blank rather than filled with a zero that would read as "costs nothing".
         cost = f"-{tip.time_lost:5.2f}s" if tip.time_lost is not None else "   tech"
@@ -240,24 +262,33 @@ def report(
             spacing=spacing,
             thresholds=thresholds,
         )
-        shown = tracker.update(raw)
+        # Same two stages the engine runs, in the same order, so the shown column here
+        # is what the driver would actually have seen for this session.
+        roots = root_causes(raw)
+        shown = tracker.update(roots)
 
         if show_metrics:
             print("\n".join(_metric_table(reference.corners, current, reference.metrics)))
-            print("    " + _worst_corners(reference.corners, delta, spacing))
-        print("\n".join(_tip_lines(raw, shown)))
+            windows = phase_windows(reference.corners, reference.metrics, len(delta), spacing)
+            print("    " + _worst_corners(reference.corners, windows, delta))
+        print("\n".join(_tip_lines(raw, shown, roots)))
 
     return 0
 
 
-def _worst_corners(corners: list[Corner], delta: np.ndarray, spacing: float, limit: int = 3) -> str:
+def _worst_corners(
+    corners: list[Corner],
+    windows: list[dict[Phase, tuple[int, int]]],
+    delta: np.ndarray,
+    limit: int = 3,
+) -> str:
     """Where the lap actually went, regardless of whether a rule explained it.
 
     A corner that costs time but produces no tip is the most useful thing this report
     can surface: it means the metrics do not yet describe the mistake being made. Uses
-    `corner_cost` so these numbers are the same ones the rules ranked on — measuring
-    them over a different window made the report contradict its own tips.
+    `corner_cost` over the same windows the rules ranked on — measuring them
+    differently made the report contradict its own tips.
     """
-    costs = [(corner_cost(delta, c, spacing), c.number) for c in corners]
+    costs = [(corner_cost(delta, w), c.number) for c, w in zip(corners, windows, strict=True)]
     worst = sorted(costs, reverse=True)[:limit]
     return "worst: " + ", ".join(f"corner {n} -{cost:.2f}s" for cost, n in worst)

@@ -2,19 +2,24 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from race_master.analysis.metrics import analyse
 from race_master.analysis.reference import ReferenceLap
 from race_master.coaching.rules import (
+    Phase,
     Thresholds,
     TipTracker,
     corner_cost,
     evaluate_lap,
     evaluate_technique,
+    phase_of,
+    phase_windows,
+    root_causes,
 )
 from race_master.coaching.tips import Cause, CoachingTip, TipKind
-from race_master.core.delta import delta_curve
+from race_master.core.delta import delta_curve, time_lost
 from race_master.core.lap import Lap
 
 
@@ -90,21 +95,92 @@ def test_tips_are_ranked_by_time_cost(reference: ReferenceLap, slow_laps: list[L
     assert tips == sorted(tips, key=lambda t: t.time_lost or 0.0, reverse=True)
 
 
-def test_a_corner_costs_the_same_wherever_it_is_measured(
+def _windows(reference: ReferenceLap, delta: np.ndarray, spacing: float = 1.0):
+    windows = phase_windows(reference.corners, reference.metrics, len(delta), spacing)
+    return {c.number: w for c, w in zip(reference.corners, windows, strict=True)}
+
+
+def test_a_tip_is_charged_only_the_half_of_the_corner_it_describes(
     reference: ReferenceLap, slow_laps: list[Lap]
 ):
-    # The report and the rules used to measure a corner over different windows — the
-    # report stopping at the exit, the rules running EXIT_LOOKAHEAD past it — so one
-    # run printed "worst: corner 6 -0.79s" directly above a tip for corner 6 saying
-    # -0.99s. Both go through corner_cost now; this is what keeps them together.
+    # Every rule in a corner used to be handed the corner's total, so five tips each
+    # claimed the same 1.79s and the ranking degenerated into rule declaration order.
+    # A tip is now worth what its own half of the corner cost — which is also what
+    # lets a slow apex in a corner the driver *gained* time entering score nothing.
     lap = slow_laps[0]
     delta = delta_curve(lap, reference.lap)
-    spacing = float(reference.lap.distance[1] - reference.lap.distance[0])
-    by_number = {c.number: c for c in reference.corners}
+    windows = _windows(reference, delta)
 
     for tip in _relative(_tips(reference, lap)):
-        expected = corner_cost(delta, by_number[tip.corner_number], spacing)
-        assert tip.time_lost == pytest.approx(expected)
+        window = windows[tip.corner_number][phase_of(tip.cause)]
+        assert tip.time_lost == pytest.approx(time_lost(delta, *window))
+
+
+def test_the_halves_of_a_corner_add_up_to_the_corner(reference: ReferenceLap, slow_laps: list[Lap]):
+    # The report prints "worst: corner 6 -0.79s" from corner_cost and ranks tips
+    # beneath it by phase cost. They contradicted each other once, when the two were
+    # measured over different windows; adjacent halves summing to the whole is what
+    # makes that impossible rather than merely unlikely.
+    delta = delta_curve(slow_laps[0], reference.lap)
+    windows = _windows(reference, delta)
+
+    for corner in reference.corners:
+        window = windows[corner.number]
+        halves = sum(time_lost(delta, *window[phase]) for phase in Phase)
+        assert corner_cost(delta, window) == pytest.approx(halves)
+
+
+def test_corner_windows_never_charge_a_metre_to_two_corners(reference: ReferenceLap):
+    # Entry now opens at the braking point, which sits before turn-in and can reach
+    # back into the previous corner's exit. Overlapping there would bill one second of
+    # loss to two corners and inflate both sides of a ranking that compares them.
+    windows = phase_windows(reference.corners, reference.metrics, len(reference.lap.distance))
+
+    for earlier, later in zip(windows, windows[1:], strict=False):
+        assert earlier[Phase.EXIT][1] <= later[Phase.ENTRY][0]
+    for window in windows:
+        assert window[Phase.ENTRY][1] == window[Phase.EXIT][0]
+
+
+def test_only_the_root_cause_of_each_half_survives(reference: ReferenceLap, slow_laps: list[Lap]):
+    # Braking 40 m early, apexing slow and exiting slow are one mistake described three
+    # times, and each carried the same seconds. Showing all three spends the driver's
+    # whole attention on one corner and counts its cost three times over.
+    roots = _relative(root_causes(_tips(reference, slow_laps[0])))
+
+    halves = [(tip.corner_number, phase_of(tip.cause)) for tip in roots]
+    assert len(halves) == len(set(halves))
+    assert roots, "the generated slow lap must still produce coaching"
+
+
+def test_the_surviving_cause_is_the_one_upstream(reference: ReferenceLap):
+    # Precedence runs with the driver's actions: where you braked, then how hard, then
+    # the speed that came out of it. Telling someone to carry more apex speed when the
+    # reason they cannot is 40 m of early braking is advice they cannot act on.
+    corner, cost = 3, 0.5
+    tips = [
+        CoachingTip(corner, Cause.APEX_SLOW, 12.0, cost),
+        CoachingTip(corner, Cause.BRAKE_EARLY, 40.0, cost),
+        CoachingTip(corner, Cause.UNDER_BRAKING, 80.0, cost),
+    ]
+    assert [t.cause for t in root_causes(tips)] == [Cause.BRAKE_EARLY]
+
+
+def test_root_causes_keeps_the_two_halves_apart(reference: ReferenceLap):
+    # One tip per half, not one per corner: a corner can be fluffed on the way in and
+    # again on the way out, and those are two separate things to fix.
+    entry = CoachingTip(3, Cause.BRAKE_EARLY, 40.0, 0.4)
+    exit_ = CoachingTip(3, Cause.THROTTLE_LATE, 30.0, 0.2)
+    assert root_causes([entry, exit_]) == [entry, exit_]
+
+
+def test_technique_tips_pass_through_root_causes(reference: ReferenceLap, slow_laps: list[Lap]):
+    # They have no phase and no seconds, and each rule already says one thing per
+    # corner. Running them through the phase filter would raise on the lookup.
+    tips = _tips(reference, slow_laps[0])
+    before = [t for t in tips if t.kind is TipKind.TECHNIQUE]
+    after = [t for t in root_causes(tips) if t.kind is TipKind.TECHNIQUE]
+    assert before == after
 
 
 def test_relative_tips_come_before_technique_tips(reference: ReferenceLap, slow_laps: list[Lap]):

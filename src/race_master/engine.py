@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from race_master.analysis.grip import EnvelopeBuilder, GripEnvelope
 from race_master.analysis.metrics import analyse
 from race_master.analysis.reference import BestLapSelector, ReferenceLap
-from race_master.coaching.rules import Thresholds, TipTracker, evaluate_lap
+from race_master.coaching.rules import Thresholds, TipTracker, evaluate_lap, root_causes
 from race_master.coaching.tips import (
     LAP_NOT_COUNTED,
     LAP_STOPPED_NOT_COUNTED,
@@ -180,7 +180,10 @@ class CoachEngine:
                 spacing=self._spacing,
                 thresholds=self._thresholds,
             )
-            self._tips = self._tracker.update(tips)
+            # `root_causes` first: the tracker counts how often a tip repeats, and a
+            # symptom that only appears on laps where its cause also fired would build
+            # streaks of its own and eventually be shown alongside it.
+            self._tips = self._tracker.update(root_causes(tips))
 
         if self._selector.offer(lap, envelope) and self._on_reference is not None:
             # Told on the lap that sets it, not when the session ends. A driven lap

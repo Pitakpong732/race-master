@@ -141,6 +141,15 @@ action*; anything added should pass the same test.
 ranks tips by **seconds lost**, not by how wrong something looks — braking 30m early
 into a hairpin may cost less than a fractionally slow exit onto the longest straight.
 
+Seconds are charged per **half** of a corner, not per corner (`Phase`, `phase_windows`).
+Entry runs from the reference's brake point to its slowest point, exit from there to
+`EXIT_LOOKAHEAD` past the corner; the halves are adjacent, never overlap the next
+corner, and sum to `corner_cost`. Then `root_causes` keeps **one tip per half** — the
+earliest link in `_PHASE_OF`'s causal order that fired. Braking early, apexing slow and
+exiting slow are one mistake described three times: showing all three spends the
+driver's attention on one corner and counts its cost three times in the ranking, and
+"carry more apex speed" is not actionable when the reason is 40m of early braking.
+
 ### Two kinds of tip, and why
 
 Comparing a driver with their own best lap has a ceiling: a mistake made *every* lap is

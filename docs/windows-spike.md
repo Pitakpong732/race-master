@@ -149,15 +149,54 @@ Two things the real laps showed that generated ones could not:
 1. **Every lap that reaches the line counted, including the ones that obviously
    should not** — a 4:03 lap through the pits and a 21:42 lap with the car parked on
    track, both graded corner by corner. **Fixed**; see "Lap validity" below.
-2. **The volume is wrong at the top of a session.** The first flying lap after a slow
-   one produced 46 raw tips. `TipTracker` caps what is *shown* at 3, so the driver is
-   protected, but a ranking built from 46 candidates on a lap that was simply slow
-   everywhere is ranking noise.
+2. **The volume was wrong, and the ranking under it was worse.** The first flying lap
+   after a slow one produced 46 raw tips. `TipTracker` caps what is *shown* at 3, so
+   the driver was protected from the volume — but not from what the volume did to the
+   ranking. **Fixed**; see "Charging a corner by halves" below.
 
 The thresholds themselves have not been retuned yet. Do that against these
 recordings, not against the synthetic laps — but keep the synthetic tests, because
 `test_a_lap_against_itself_produces_nothing` is what catches a threshold tuned too
 tight, and only a generated pair has a known-correct answer.
+
+## Charging a corner by halves
+
+Every rule that fired in a corner was handed the corner's total, so five tips read
+"-1.79s" for one corner and the ranking beneath them was really rule declaration
+order. Two consequences, both visible in the recordings:
+
+- **The cost was counted once per tip.** Four tips for one corner pushed that corner's
+  seconds into the ranking four times, and on 4 laps of 10 the top two tips were two
+  descriptions of the same corner.
+- **The number was often attributed to the wrong place.** On lap 10 the driver was
+  *quicker* into corners 3 and 7 than the reference (entry -0.011 s and -0.045 s) and
+  lost it all on the exits — yet both corners produced a "your apex was slow" tip
+  charging 0.22 s and 0.19 s.
+
+A corner is now split at the reference's slowest point, entry opening at the
+reference's brake point rather than at turn-in, and each tip is charged only the half
+it describes. Three findings shaped those windows:
+
+- **The braking zone was outside every window.** Both the old `corner_cost` and the
+  first version of this split started at turn-in, while a braking mistake costs its
+  time before the corner: 0.43–0.59 s per corner on the generated slow lap, charged to
+  nothing at all. `BRAKE_EARLY` was being paid seconds it had not caused.
+- **`apex_index` is not a usable splitter.** It marks tightest curvature, which lands
+  on the corner's first metre in three of twelve corners at Spa and one of four on the
+  generated track — a zero-width entry window that silently drops every entry tip.
+- **Windows must not overlap.** Opening entry at the brake point can reach back into
+  the previous corner's exit, and a second charged to two corners inflates both sides
+  of a ranking whose whole job is comparing them.
+
+`root_causes` then keeps one tip per half: the earliest action in the chain that
+fired, on the grounds that "carry more speed at the apex" cannot be acted on when the
+reason is 40 m of early braking. Over the session: 113 relative tips became 71 root
+causes, 66 of them carrying a distinct cost, and the top two tips name the same corner
+on 1 lap of 10 instead of 4.
+
+`analyse` marks the difference: `sympt` for a tip suppressed as downstream of another,
+`—` for a root cause that has not yet repeated across enough laps. A threshold change
+can only ever move the second kind.
 
 ## The scoring buffer runs at 5 Hz, and it owns the distance domain
 
