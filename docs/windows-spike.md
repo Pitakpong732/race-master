@@ -154,8 +154,8 @@ Two things the real laps showed that generated ones could not:
    the driver was protected from the volume — but not from what the volume did to the
    ranking. **Fixed**; see "Charging a corner by halves" below.
 
-The thresholds themselves have not been retuned yet. Do that against these
-recordings, not against the synthetic laps — but keep the synthetic tests, because
+The thresholds have now had their first pass against real laps — see "Tuning against
+a driver's own spread" below. Keep the synthetic tests regardless, because
 `test_a_lap_against_itself_produces_nothing` is what catches a threshold tuned too
 tight, and only a generated pair has a known-correct answer.
 
@@ -284,6 +284,64 @@ of the crossing rules therefore fire for a single crossing. The second one is no
 bug and must keep firing — it is what flushes the stale-distance tail of the finished
 lap, which would otherwise be flattened by `monotonic` into the start of the next one.
 Only its *reporting* is suppressed, by `MIN_LAP_ATTEMPT`.
+
+## Tuning against a driver's own spread
+
+`Thresholds` says it is "tuned to be just above what a driver can reliably reproduce".
+That is a measurable claim and nothing had ever measured it. Ten clean laps at Spa,
+every metric compared against the same driver's fastest lap, gives the spread of one
+driver repeating one circuit in one car:
+
+| metric | p25 | p50 | p75 | p90 | threshold |
+|---|---|---|---|---|---|
+| \|brake point offset\| m | 2.75 | 5.0 | 11.0 | 18.0 | 10.0 |
+| apex speed deficit m/s | — | 0.10 | 1.17 | 2.79 | 1.0 → **1.2** |
+| throttle point late m | — | 0.0 | 10.5 | 41.2 | 12.0 |
+| coast time extra s | — | 0.0 | 0.35 | 1.09 | 0.15 → **0.35** |
+| exit speed deficit m/s | — | 0.17 | 0.80 | 1.79 | 1.0 |
+| peak brake ratio | 0.924 | 1.0 | 1.03 | 1.10 | 0.9 |
+| steering ratio | — | 1.09 | 1.25 | 1.46 | 1.5 |
+| grip used | 0.817 | 0.859 | 0.930 | 0.970 | 0.85 → **0.80** |
+
+Each threshold belongs at that metric's p75, so a tip means "unusual for you" by
+construction rather than by assertion. **Most of the values guessed against generated
+laps survived**: brake point, throttle point, exit speed, peak brake and steering were
+already at or above p75. The two that failed were the two with no driving action
+behind them — a floor measured in seconds and a fraction of a traction circle:
+
+- `grip_used` sat at **0.85 against a measured median of 0.859**, so it called half of
+  every lap under-driven and fired 4.7 times a lap, more than any other rule. At 0.80
+  it fires on the driver's worst quarter.
+- `coast_time_s` at 0.15 sat below the median extra coast, reporting a third of all
+  corners as coasting.
+
+`min_time_lost` was the loudest of the three, at 0.03 s — well inside the delta's own
+noise. The test that settled it: on laps within a second of the reference, where there
+is essentially nothing wrong, count the corner-halves clearing the gate.
+
+| min_time_lost | corner-halves on the five cleanest laps |
+|---|---|
+| 0.10 s | 5, 5, 5, 1, 2 |
+| 0.20 s | 1, 2, 2, 1, 0 |
+
+The first is an overlay talking through a clean lap; the second speaks when something
+happened. A lap 0.34 s off the driver's best was drawing **eleven** criticisms before
+this, and draws one now.
+
+What this did *not* change, and why:
+
+- **`TipTracker` was left alone.** With the thresholds tightened, only 5 tips over 10
+  laps reach the driver, and the obvious suspect was the rule that a mistake must
+  repeat on *consecutive* laps. The data says otherwise: of the 8 tips that repeat at
+  all, 6 do appear on consecutive laps, and the 2 that never do fire on 2 laps of 10.
+  Redesigning the tracker would have been fixing a bottleneck that is not there.
+- **The quiet is mostly correct.** Five of those eight repeating mistakes are
+  TECHNIQUE tips, which is exactly what `docs/driving-principles.md` predicts for a
+  consistent driver: comparing someone with their own best lap has little to say when
+  they can repeat it, and the car's limits are what is left.
+
+One session, one driver, one car, one track. The numbers are provisional; the method
+is the part worth keeping. Re-measure on a second car before trusting any of it.
 
 ## The reference lap survives the session
 

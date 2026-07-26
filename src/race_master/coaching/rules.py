@@ -67,24 +67,71 @@ class Thresholds:
 
     Set these too tight and the overlay fires on lap-to-lap noise; drivers stop
     reading it after about two laps of that, which is a total loss of the product.
+
+    "What a driver can reliably reproduce" is measurable, and now measured: across ten
+    clean laps at Spa, every metric was compared against the same driver's fastest lap,
+    giving the spread of one driver repeating one circuit in one car. Each threshold
+    below sits at the **75th percentile** of that spread — the deviation is then
+    unusual for them by construction, rather than unusual by assertion.
+
+    Most of the numbers guessed against `synthetic.py` survived that test: brake point,
+    throttle point, exit speed, peak brake and steering were already at or above the
+    driver's p75. Two were not, and both were the ones with no driving action behind
+    them — a floor in seconds and a fraction of a traction circle.
+
+    One session, one driver, one car, one track. Re-measure before trusting these
+    anywhere else; the method matters more than the numbers.
     """
 
     brake_point_m: float = 10.0
-    apex_speed_ms: float = 1.0
-    throttle_point_m: float = 12.0
-    coast_time_s: float = 0.15
-    exit_speed_ms: float = 1.0
-    peak_brake_ratio: float = 0.9
-    steering_ratio: float = 1.5
-    min_time_lost: float = 0.03
-    """Corners cheaper than this are ignored no matter how wrong they look.
-    Being 'wrong' in a way that costs nothing is not worth a driver's attention."""
+    """Measured p75 of |offset| = 11 m. The driver's brake point wanders that much
+    lap to lap without anything being wrong."""
 
-    grip_used: float = 0.85
+    apex_speed_ms: float = 1.2
+    """Measured p75 = 1.17 m/s (4 km/h)."""
+
+    throttle_point_m: float = 12.0
+    """Measured p75 = 10.5 m. Left above it: the metric's spread is bimodal — nearly
+    identical on most corners, tens of metres apart on the few where "on throttle" is
+    genuinely ambiguous — so its upper percentiles describe those corners, not noise."""
+
+    coast_time_s: float = 0.35
+    """Measured p75 = 0.351 s, against 0.15 guessed from generated laps.
+
+    The old value sat below the median, so a third of all corners were reported as
+    coasting — including on laps a tenth of a second off the driver's best."""
+
+    exit_speed_ms: float = 1.0
+    """Measured p75 = 0.80 m/s."""
+
+    peak_brake_ratio: float = 0.9
+    """Measured p25 of the ratio = 0.924, so this fires on roughly the softest tenth."""
+
+    steering_ratio: float = 1.5
+    """Measured p75 = 1.25, p90 = 1.46."""
+
+    min_time_lost: float = 0.20
+    """Corners cheaper than this are ignored no matter how wrong they look.
+    Being 'wrong' in a way that costs nothing is not worth a driver's attention.
+
+    Raised from 0.03, which was inside the noise. On laps within a second of the
+    reference — laps with essentially nothing wrong — the number of corner-halves
+    clearing the gate went 5, 5, 5, 1, 2 at 0.10 s and 1, 2, 2, 1, 0 at 0.20 s. The
+    first is an overlay talking through a clean lap; the second is one that speaks when
+    something happened. A 0.34 s lap was drawing eleven criticisms before this."""
+
+    grip_used: float = 0.80
     """Fraction of the traction circle below which a corner counts as under-driven.
 
     Not 1.0: nobody holds the absolute limit through a whole corner, and a rule that
-    demanded it would fire on every corner of every lap and mean nothing."""
+    demanded it would fire on every corner of every lap and mean nothing.
+
+    0.85 turned out to be exactly that rule: the measured median corner uses 0.859 of
+    the envelope, so the old threshold sat on the median and fired on half of every
+    lap — 4.7 times a lap, more than any other rule. 0.80 is the driver's p25. That
+    this is calibrated against the driver, while the *rule* is deliberately about the
+    car, is the compromise: what fraction of the envelope is reachable through a corner
+    is a question about the car, and nothing here can answer it yet."""
 
     flat_out_throttle: float = 0.95
     """Mean throttle above which a corner is taken flat, and unused grip is unreachable.

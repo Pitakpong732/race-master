@@ -33,12 +33,15 @@ Real laps now exist — two Spa sessions in the Manthey #91, best 2:25.600 — a
 overlay was confirmed drawing over the running game on 2026-07-26. The whole spike in
 `docs/windows-spike.md` is closed.
 
-The next task is **retuning `coaching/rules.py` against those recordings**, which is
-what the spike existed to make possible. Laps that reach the line but are not laps —
-a 4:03 through the pits, a 21:42 parked — are now dropped by `LapRecorder`, so that
-baseline is clean. What is left is tip volume: a single slow lap still produces 46 raw
-tips, and ranking three of those is ranking noise. See "What the recordings say" and
-"Lap validity" in the spike doc.
+Everything the spike existed to make possible has now been done once: laps that reach
+the line but are not laps are dropped, the 5 Hz distance channel is reconstructed, tips
+are charged per corner-half and reduced to root causes, and `Thresholds` has had its
+first pass against real laps. `docs/windows-spike.md` records each with its numbers.
+
+The next task is **a second car and a second track**. Every threshold in
+`coaching/rules.py` is now calibrated to one driver, one car, one circuit, one session —
+better than the generated laps it replaced, and still a sample of one. The percentile
+method in that docstring is what should survive; the numbers may not.
 
 Recordings can be analysed *while the session is still being driven* — the checkpoint
 writes are atomic, so `analyse` on an in-progress `.npz` is safe and is the shortest
