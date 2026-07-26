@@ -5,9 +5,13 @@ tested, but it is all fed by generated laps. Until real telemetry flows, none of
 is proven against the game — and if LMU turns out not to expose what we need, the
 shape of `TelemetryFrame` is what changes.
 
-**Status (2026-07-25): steps 1–3 are done.** The layout was verified against a live
+**Status (2026-07-26): all five steps are done.** The layout was verified against a live
 19-car session at Spa; see "What the rig run established" below for what that pinned
-down and what it did not. Step 4 — recording real laps — is now the open task.
+down and what it did not. Steps 4 and 5 were closed the next day — two Spa sessions
+recorded, and the overlay confirmed drawing over the running game.
+
+What is left is not a spike step: the thresholds in `coaching/rules.py` are still the
+ones tuned against generated laps. See "What the recordings say" below.
 
 ## 1. Install the plugin
 
@@ -120,7 +124,110 @@ reality. Expect to retune them — they were set against a physics toy, not a dr
 Commit a couple of short sessions as test fixtures. The generated laps stay useful
 alongside them because their mistakes are *known*, which recordings' never quite are.
 
-## 5. Check the overlay composites
+## 5. Check the overlay composites — done
 
 Run LMU in **borderless windowed** mode. In exclusive fullscreen the overlay will
 simply not be visible; that would need DirectX hooking, which is out of scope.
+
+Confirmed on the rig on 2026-07-26: the overlay draws over the running game.
+
+## What the recordings say (2026-07-26)
+
+Two Spa sessions in the Manthey #91, sixteen complete laps between them (the second
+still being driven as this was written), best 2:25.600. The
+pipeline reads them end to end — `analyse` finds twelve corners and the map matches
+the circuit — so what follows is about the *coaching*, not the plumbing.
+
+**A recording can be analysed while it is still being driven.** `RecordingSource`
+checkpoints every `CHECKPOINT_FRAMES` and `write` renames atomically, so
+`race-master analyse sessions/<in-progress>.npz` reads a complete file up to the last
+checkpoint. This is the fastest feedback loop available for threshold work: drive,
+analyse from another window, no need to end the session.
+
+Two things the real laps showed that generated ones could not:
+
+1. **Every lap that reaches the line counted, including the ones that obviously
+   should not** — a 4:03 lap through the pits and a 21:42 lap with the car parked on
+   track, both graded corner by corner. **Fixed**; see "Lap validity" below.
+2. **The volume is wrong at the top of a session.** The first flying lap after a slow
+   one produced 46 raw tips. `TipTracker` caps what is *shown* at 3, so the driver is
+   protected, but a ranking built from 46 candidates on a lap that was simply slow
+   everywhere is ranking noise.
+
+The thresholds themselves have not been retuned yet. Do that against these
+recordings, not against the synthetic laps — but keep the synthetic tests, because
+`test_a_lap_against_itself_produces_nothing` is what catches a threshold tuned too
+tight, and only a generated pair has a known-correct answer.
+
+## Lap validity: a lap the car stopped during is not a lap
+
+A lap through the pit box still covers the whole track and still crosses the line, so
+the 90% coverage check passes it. What separates it from a lap is that the car stopped.
+
+Measured over the two recordings, seconds spent under 5 m/s per lap:
+
+| lap | seconds under 5 m/s | what it was |
+|---|---|---|
+| the 14 clean laps | **0.0** each | 2:25.6 – 2:29.6 |
+| 0 | 0.8 | out of the pits |
+| 4 | 0.9 | near-stop |
+| 8 | 2.2 | reset to pits (also fails coverage) |
+| 14 | 6.9 | off |
+| 3 | 87.5 | pit stop |
+| 9 | 1135.0 | parked |
+
+Nothing overlaps, so `MIN_RACING_SPEED = 5.0` m/s and `MAX_STOPPED_TIME = 0.5` s in
+`core/lap.py` sit half a second clear of both sides. The threshold is non-zero only so
+that one torn frame reading zero speed cannot discard a lap somebody drove.
+
+Three things worth knowing about it:
+
+- **It is measured on the raw frames, before resampling, and it has to be.** A
+  stationary car covers no distance, so the distance grid collapses standing time into
+  one cell: the 21:42 lap holds 1135 s of it in the time domain and 0.4 s on the grid.
+- **A pit lane driven straight through is not caught**, because the limiter holds the
+  car above 5 m/s. Closing that needs `mInPits` from the scoring buffer, which means a
+  new `TelemetryFrame` field and a `ReplaySource` that tolerates recordings written
+  without it. Deferred deliberately.
+- **The grip envelope barely moved**: on the same recording, lateral 2.225 → 2.230 g,
+  braking 2.242 → 2.246 g, acceleration 0.756 → 0.743 g. So the bad laps were never
+  setting the car's limits — they were diluting the sample around them. It is measured
+  from driving only now.
+
+`analyse` prints what it dropped and the number that dropped it, because a rule that
+silently deletes five of sixteen laps cannot be tuned:
+
+```
+discarded: lap 0 (stopped 0.8s), lap 3 (stopped 87.5s), lap 8 (covered 3848 m), …
+```
+
+One thing that surfaced while building this, worth knowing when reading `LapRecorder`:
+**LMU increments `lap_number` two or three frames before `lap_distance` wraps.** Both
+of the crossing rules therefore fire for a single crossing. The second one is not a
+bug and must keep firing — it is what flushes the stale-distance tail of the finished
+lap, which would otherwise be flattened by `monotonic` into the start of the next one.
+Only its *reporting* is suppressed, by `MIN_LAP_ATTEMPT`.
+
+## The reference lap survives the session
+
+`ReferenceStore` holds the fastest lap ever driven for a (track, car) pair, not the
+best of the last session. Two failures on 2026-07-26 are why:
+
+- The stored lap was written before `_ARRAYS` grew a column, so `load` correctly
+  refused it — and returned `None`, which is indistinguishable from having no
+  reference at all. A Spa session started with no reference and nobody noticed until
+  afterwards. `_drive` now prints which of the three cases it is before the car moves.
+- A 2:25.600 was driven and lost, because the reference was saved when the process
+  exited and the overlay's window was closed instead. `CoachEngine` now reports a new
+  personal best on the lap that sets it, the same bargain `CHECKPOINT_FRAMES` makes.
+
+Neither the missing column nor a lost session is recoverable from the store — but
+both are recoverable from the *recordings*, and that is the point of keeping them:
+
+```
+race-master --headless --fast replay sessions/spa-manthey.npz
+```
+
+replays a session at full speed and folds its best lap into the store. Run it over
+every recording for a car and the store ends up holding the fastest lap in the
+history. That is exactly how the 2:25.600 was recovered.

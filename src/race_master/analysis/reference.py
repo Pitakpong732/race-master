@@ -111,7 +111,22 @@ class ReferenceStore:
     def path(self, track: str, vehicle: str) -> Path:
         return self._root / f"{_key(track, vehicle)}.npz"
 
-    def save(self, track: str, vehicle: str, reference: ReferenceLap) -> Path:
+    def save(self, track: str, vehicle: str, reference: ReferenceLap) -> Path | None:
+        """Store this lap if it is the fastest yet seen here, and say whether it was.
+
+        The guard is what makes the store an all-time best rather than a record of
+        whichever session exited last. A session that starts without a usable
+        reference — a fresh install, or a file this build cannot read — promotes its
+        own first flying lap, and without the comparison that lap would overwrite a
+        genuinely faster one on exit.
+
+        The cost is that a fluke lap sticks: one cut corner or a tow down the Kemmel
+        becomes a reference nothing beats. That is recoverable by deleting the file,
+        whereas a silently lost personal best is not, so it is the right way round.
+        """
+        stored = self.load(track, vehicle)
+        if stored is not None and stored.lap_time <= reference.lap_time:
+            return None
         path = self.path(track, vehicle)
         path.parent.mkdir(parents=True, exist_ok=True)
         lap = reference.lap

@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from race_master.analysis.grip import envelope_from
 from race_master.analysis.reference import ReferenceLap, ReferenceStore
-from race_master.coaching.tips import LAP_NOT_COUNTED, WAITING_FOR_REFERENCE, Cause
-from race_master.core.lap import laps_from
+from race_master.coaching.tips import (
+    LAP_NOT_COUNTED,
+    LAP_STOPPED_NOT_COUNTED,
+    WAITING_FOR_REFERENCE,
+    Cause,
+)
+from race_master.core.lap import Lap, laps_from
 from race_master.engine import CoachEngine
 from race_master.telemetry.frame import TelemetryFrame
 from race_master.telemetry.synthetic import DriverModel, SyntheticSource
@@ -33,6 +39,22 @@ def _joined_mid_lap(source: SyntheticSource) -> Iterator[TelemetryFrame]:
         running = running or frame.lap_distance >= source.session.track_length * 0.5
         if running:
             yield frame
+
+
+def _with_a_stop(source: SyntheticSource, seconds: float = 3.0) -> Iterator[TelemetryFrame]:
+    """Frames with the car standing still half way round the first lap.
+
+    Everything after the stop is shifted by the same amount: a stop that costs no
+    elapsed time is not a stop, and the lap containing it would be timed by a clock
+    that stood still with the car.
+    """
+    stopped = False
+    for frame in source:
+        if not stopped and frame.lap_distance >= source.session.track_length / 2:
+            stopped = True
+            for i in range(1, 11):
+                yield replace(frame, elapsed_time=frame.elapsed_time + seconds * i / 10, speed=0.0)
+        yield replace(frame, elapsed_time=frame.elapsed_time + (seconds if stopped else 0.0))
 
 
 def test_delta_is_none_until_a_reference_exists():
@@ -111,6 +133,32 @@ def test_a_discarded_lap_says_so(reference: ReferenceLap):
     assert LAP_NOT_COUNTED in statuses
 
 
+def test_a_lap_the_car_stopped_during_says_so_and_not_that_it_was_short(reference: ReferenceLap):
+    # The two drops are one event to the pipeline and two different sentences to the
+    # driver. Telling someone who has just left the pit box that they "did not
+    # complete the lap" reads as a broken tool.
+    source = SyntheticSource(laps=2, jitter=0.0)
+    engine = CoachEngine(source.session, reference=reference)
+
+    statuses = [engine.push(frame).status for frame in _with_a_stop(source)]
+
+    assert LAP_STOPPED_NOT_COUNTED in statuses
+    assert LAP_NOT_COUNTED not in statuses
+
+
+def test_a_dropped_lap_does_not_borrow_the_previous_lap_time(reference: ReferenceLap):
+    # `last_lap_time` holds the last lap that counted, so a consumer pairing it with a
+    # lap number needs `lap_counted` to avoid reporting a 21-minute stop as a 2:26 —
+    # which is exactly what `--headless` printed before the flag existed.
+    source = SyntheticSource(laps=2, jitter=0.0)
+    engine = CoachEngine(source.session, reference=reference)
+
+    states = [engine.push(frame) for frame in _with_a_stop(source)]
+
+    assert any(not state.lap_counted for state in states)
+    assert all(state.last_lap_time is None for state in states if not state.lap_counted)
+
+
 def test_the_engine_measures_the_same_envelope_as_the_offline_tools():
     # The live path and `analyse` must agree about the car. They did not: the engine
     # rebuilt a ReferenceLap on every personal best, which measured the envelope from
@@ -145,3 +193,39 @@ def test_reference_survives_a_save_and_load(tmp_path: Path, reference: Reference
 
 def test_missing_reference_loads_as_none(tmp_path: Path):
     assert ReferenceStore(tmp_path).load("Nowhere", "Nothing") is None
+
+
+def test_a_personal_best_is_stored_when_it_is_set_not_when_the_session_ends(tmp_path: Path):
+    # The overlay's window can be closed, and then no cleanup runs at all. Saving the
+    # reference on the way out lost a real 2:25.6 at Spa; it is saved on the lap now.
+    store = ReferenceStore(tmp_path)
+    source = SyntheticSource(laps=3, jitter=0.0)
+    engine = CoachEngine(source.session, on_reference=lambda new: store.save("Spa", "Manthey", new))
+
+    for frame in source:
+        engine.push(frame)
+        if engine.reference is not None:
+            break  # killed the instant the first lap completed
+
+    loaded = store.load("Spa", "Manthey")
+    assert engine.reference is not None
+    assert loaded is not None
+    assert loaded.lap_time == pytest.approx(engine.reference.lap_time)
+
+
+def test_the_store_keeps_the_fastest_lap_ever_driven(
+    tmp_path: Path, reference: ReferenceLap, slow_laps: list[Lap]
+):
+    # A session that starts without a usable reference promotes its own first lap. If
+    # that overwrote the stored one, every unreadable or missing file would quietly
+    # cost the driver their best lap instead of one session's coaching.
+    slower = ReferenceLap.from_lap(slow_laps[0])
+    store = ReferenceStore(tmp_path)
+
+    assert store.save("Spa", "Manthey", slower) is not None
+    assert store.save("Spa", "Manthey", reference) is not None
+    assert store.save("Spa", "Manthey", slower) is None
+
+    loaded = store.load("Spa", "Manthey")
+    assert loaded is not None
+    assert loaded.lap_time == pytest.approx(reference.lap_time)

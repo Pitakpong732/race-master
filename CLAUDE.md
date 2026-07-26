@@ -29,9 +29,20 @@ A wrong offset still returns plausible garbage rather than an error, and these a
 confirmed for *one build* of LMU. `race-master probe` re-checks the whole layout in
 seconds and should be re-run after every game update.
 
-The next task is `record` — real laps, per `docs/windows-spike.md`. Do that before
-more analysis work: every threshold in `coaching/rules.py` was tuned against
-generated laps, and `lateral_accel`'s sign has still never met an actual corner.
+Real laps now exist — two Spa sessions in the Manthey #91, best 2:25.600 — and the
+overlay was confirmed drawing over the running game on 2026-07-26. The whole spike in
+`docs/windows-spike.md` is closed.
+
+The next task is **retuning `coaching/rules.py` against those recordings**, which is
+what the spike existed to make possible. Laps that reach the line but are not laps —
+a 4:03 through the pits, a 21:42 parked — are now dropped by `LapRecorder`, so that
+baseline is clean. What is left is tip volume: a single slow lap still produces 46 raw
+tips, and ranking three of those is ranking noise. See "What the recordings say" and
+"Lap validity" in the spike doc.
+
+Recordings can be analysed *while the session is still being driven* — the checkpoint
+writes are atomic, so `analyse` on an in-progress `.npz` is safe and is the shortest
+feedback loop for this work.
 
 ## Commands
 
@@ -70,6 +81,13 @@ almost nothing; the expensive corner analysis runs once per lap, on the frame th
 crosses the line. The overlay receives `RenderState` — plain data, no numpy — so the
 Qt layer can be swapped for a web one without touching analysis.
 
+The reference lap is written to `ReferenceStore` **on the lap that sets it**, via the
+engine's `on_reference` callback, and the store keeps the fastest lap ever driven for
+that (track, car) rather than the last one saved. Both rules are there because a
+driven lap cannot be re-driven: saving on exit lost a real personal best to a closed
+window, and an unconditional write lets a session that started without a usable
+reference overwrite a faster stored lap with its own first flying lap.
+
 ### The distance domain — read this first
 
 **Telemetry arrives in the time domain; all comparison happens in the distance domain.**
@@ -82,6 +100,15 @@ so element `i` of any two laps refers to the same point on the circuit. Delta is
 `t_current(d) - t_reference(d)`.
 
 Indexing telemetry by sample number anywhere outside `telemetry/` is a bug.
+
+`LapRecorder` also decides what counts as a lap at all. A lap is dropped if it covers
+under 90% of the track, or if the car spent more than `MAX_STOPPED_TIME` under
+`MIN_RACING_SPEED` — the second rule exists because a trip through the pit box covers
+the whole track and crosses the line like anything else, and the Spa recordings held a
+4:03 and a 21:42 lap that were being graded corner by corner. Stopped time is measured
+on the raw frames *before* resampling and must stay there: a stationary car covers no
+distance, so the grid collapses 1135 s of standing into 0.4 s. A pit lane driven
+through without stopping is not caught; that needs `mInPits` from the scoring buffer.
 
 ### Corner segmentation
 

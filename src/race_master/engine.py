@@ -11,6 +11,7 @@ corner analysis runs once per lap.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from race_master.analysis.grip import EnvelopeBuilder, GripEnvelope
@@ -19,6 +20,7 @@ from race_master.analysis.reference import BestLapSelector, ReferenceLap
 from race_master.coaching.rules import Thresholds, TipTracker, evaluate_lap
 from race_master.coaching.tips import (
     LAP_NOT_COUNTED,
+    LAP_STOPPED_NOT_COUNTED,
     MS_TO_KMH,
     WAITING_FOR_REFERENCE,
     WAITING_FOR_REPEAT,
@@ -26,8 +28,18 @@ from race_master.coaching.tips import (
 )
 from race_master.core.delta import delta_curve
 from race_master.core.distance import DEFAULT_SPACING
-from race_master.core.lap import Lap, LapRecorder
+from race_master.core.lap import Lap, LapRecorder, LapRejected
 from race_master.telemetry.frame import SessionInfo, TelemetryFrame
+
+_DROP_MESSAGE = {
+    LapRejected.COVERAGE: LAP_NOT_COUNTED,
+    LapRejected.STOPPED: LAP_STOPPED_NOT_COUNTED,
+}
+"""Why the last lap did not count, in the driver's language.
+
+The mapping sits here rather than in `core/` (which holds no messages) or in
+`coaching/tips.py` (which would then have to import the recorder to spell one dict).
+"""
 
 
 @dataclass(frozen=True)
@@ -45,8 +57,16 @@ class RenderState:
     """Seconds against the reference at this point on track. None until a reference exists."""
 
     last_lap_time: float | None
+    """The last lap that *counted*, which is not always the last lap driven. A dropped
+    lap leaves this untouched, so anything pairing it with a lap number has to check
+    `lap_counted` first or it will report a pit stop as a 2:26."""
+
     best_lap_time: float | None
     tips: list[CoachingTip] = field(default_factory=list)
+    lap_counted: bool = True
+    """Whether the most recent crossing produced a usable lap. Holds its answer until
+    the next crossing, the same way `status` does."""
+
     status: str | None = None
     """Why there are no tips, in Thai. None whenever `tips` is non-empty.
 
@@ -62,9 +82,11 @@ class CoachEngine:
         spacing: float = DEFAULT_SPACING,
         thresholds: Thresholds | None = None,
         tracker: TipTracker | None = None,
+        on_reference: Callable[[ReferenceLap], None] | None = None,
     ) -> None:
         self._recorder = LapRecorder(session.track_length, spacing)
         self._selector = BestLapSelector(reference)
+        self._on_reference = on_reference
         self._envelope = EnvelopeBuilder()
         self._tracker = tracker or TipTracker()
         self._thresholds = thresholds or Thresholds()
@@ -72,7 +94,7 @@ class CoachEngine:
         self._lap_start: float | None = None
         self._tips: list[CoachingTip] = []
         self._last_lap_time: float | None = None
-        self._lap_dropped = False
+        self._drop_reason: LapRejected | None = None
 
     @property
     def reference(self) -> ReferenceLap | None:
@@ -94,7 +116,7 @@ class CoachEngine:
             # clock left running across one makes every delta on the next lap read as
             # a full lap of loss — on precisely the first flying lap the driver watches.
             self._lap_start = frame.elapsed_time
-            self._lap_dropped = completed is None
+            self._drop_reason = self._recorder.rejected
             if completed is not None:
                 self._on_lap_complete(completed)
 
@@ -106,6 +128,7 @@ class CoachEngine:
             last_lap_time=self._last_lap_time,
             best_lap_time=self._selector.reference.lap_time if self._selector.reference else None,
             tips=self._tips,
+            lap_counted=self._drop_reason is None,
             status=self._status(),
         )
 
@@ -113,8 +136,8 @@ class CoachEngine:
         """What the coach is waiting for, or None when it has something to say."""
         if self._tips:
             return None
-        if self._lap_dropped:
-            return LAP_NOT_COUNTED
+        if self._drop_reason is not None:
+            return _DROP_MESSAGE[self._drop_reason]
         if self._selector.reference is None:
             return WAITING_FOR_REFERENCE
         return WAITING_FOR_REPEAT
@@ -159,4 +182,13 @@ class CoachEngine:
             )
             self._tips = self._tracker.update(tips)
 
-        self._selector.offer(lap, envelope)
+        if self._selector.offer(lap, envelope) and self._on_reference is not None:
+            # Told on the lap that sets it, not when the session ends. A driven lap
+            # cannot be driven again, and the process does not always get to exit
+            # cleanly — closing the overlay's window kills it, which is how a 2:25.6
+            # at Spa was lost on 2026-07-26. This is the same bargain as
+            # `CHECKPOINT_FRAMES`: a write on the frame that crosses the line costs a
+            # few frames of the following straight, and buys the lap back.
+            reference = self._selector.reference
+            assert reference is not None  # offer() returning True is what sets it
+            self._on_reference(reference)

@@ -39,7 +39,7 @@ from race_master.coaching.rules import (
 )
 from race_master.coaching.tips import MS_TO_KMH, CoachingTip
 from race_master.core.delta import delta_curve
-from race_master.core.lap import laps_from
+from race_master.core.lap import LapRecorder, LapRejected, Rejection
 from race_master.telemetry.session_file import ReplaySource
 
 
@@ -50,6 +50,19 @@ def _lap_time(seconds: float) -> str:
 def _optional(value: float | None, width: int = 8) -> str:
     """Metrics are None on a flat-out corner, which is information, not a gap."""
     return f"{value:{width}.0f}" if value is not None else f"{'—':>{width}}"
+
+
+def _rejection(rejection: Rejection) -> str:
+    """One dropped lap, with the measurement that dropped it.
+
+    The number matters more than the verdict: "stopped 0.8s" next to a threshold of
+    0.5 is a lap worth arguing about, and "stopped 1135.0s" is not.
+    """
+    if rejection.reason is LapRejected.STOPPED:
+        detail = f"stopped {rejection.measurement:.1f}s"
+    else:
+        detail = f"covered {rejection.measurement:.0f} m"
+    return f"lap {rejection.lap_number} ({detail})"
 
 
 def _corner_table(corners: list[Corner]) -> list[str]:
@@ -124,17 +137,32 @@ def report(
     """Print the analysis of a recorded session. Returns a process exit code."""
     source = ReplaySource(path)
     session = source.session
-    laps = laps_from(source)
+    # The recorder is built here rather than calling `laps_from`, which is otherwise
+    # exactly this loop: tuning needs the laps it *threw away* as much as the ones it
+    # kept, and a rule that silently deletes a third of a session is not auditable.
+    recorder = LapRecorder(session.track_length)
+    laps = [lap for frame in source if (lap := recorder.push(frame)) is not None]
 
     print(f"{session.track_name} / {session.vehicle_name} / {session.track_length:.0f} m")
+    discarded = (
+        "discarded: " + ", ".join(_rejection(r) for r in recorder.rejections)
+        if recorder.rejections
+        else None
+    )
 
     if not laps:
-        # `laps_from` drops laps under 90% coverage and never emits the final one, so
-        # an empty result is normal for a short or pit-heavy session, not a corruption.
+        # A lap must cover 90% of the track and be driven without stopping, and the
+        # last lap is never emitted, so an empty result is normal for a short or
+        # pit-heavy session rather than a sign of a corrupt recording. Which of those
+        # it was is in the discarded line — printed here above all, because this is
+        # the case where the reason is the entire content of the report.
         print(
             "\nno complete laps in this recording. A lap counts only if it covers 90% of "
-            "the track, and the last lap is never emitted (nothing proves it finished)."
+            "the track and the car never stopped during it, and the last lap is never "
+            "emitted (nothing proves it finished)."
         )
+        if discarded is not None:
+            print(discarded)
         return 1
 
     fastest = min(laps, key=lambda lap: lap.lap_time)
@@ -147,6 +175,8 @@ def report(
         f"{len(laps)} complete lap(s); reference = lap {fastest.lap_number} "
         f"({_lap_time(fastest.lap_time)})"
     )
+    if discarded is not None:
+        print(discarded)
     if envelope is None:
         print("grip envelope: not measurable from this session — technique tips are off")
     else:

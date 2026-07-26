@@ -34,6 +34,11 @@ def _headless(source: TelemetrySource, engine: CoachEngine) -> int:
         if state.lap_number == lap:
             continue
         lap = state.lap_number
+        if not state.lap_counted:
+            # `last_lap_time` still holds the previous lap's, so printing it here
+            # would report a 21-minute stop in the pits as a 2:26.
+            print(f"lap {lap - 1}  not counted")
+            continue
         if state.last_lap_time is None:
             continue
         print(f"lap {lap - 1}  {state.last_lap_time:6.2f}s")
@@ -78,15 +83,42 @@ def _drive(
     session: SessionInfo = source.session
     store = ReferenceStore(args.reference_dir)
     reference = reference or store.load(session.track_name, session.vehicle_name)
-    engine = CoachEngine(session, reference=reference)
+    _announce_reference(store, session, reference)
 
-    try:
-        if args.headless:
-            return _headless(source, engine)
-        return _graphical(source, engine, realtime=not args.fast)
-    finally:
-        if engine.reference is not None:
-            store.save(session.track_name, session.vehicle_name, engine.reference)
+    def remember(new: ReferenceLap) -> None:
+        """Persist a new personal best immediately. Never fatal.
+
+        A full disk or a locked file must not end a driving session — the coaching
+        still works from memory, and the driver cannot see a traceback from inside
+        the car anyway. It is reported so the loss is not silent.
+        """
+        try:
+            store.save(session.track_name, session.vehicle_name, new)
+        except OSError as exc:
+            print(f"could not save the reference lap: {exc}", file=sys.stderr)
+
+    engine = CoachEngine(session, reference=reference, on_reference=remember)
+    if args.headless:
+        return _headless(source, engine)
+    return _graphical(source, engine, realtime=not args.fast)
+
+
+def _announce_reference(
+    store: ReferenceStore, session: SessionInfo, reference: ReferenceLap | None
+) -> None:
+    """Say which lap is being coached against, before a wheel is turned.
+
+    A reference the store cannot read is returned as None, which is indistinguishable
+    at the call site from having none — and that silence cost a session: a file
+    written before `_ARRAYS` grew was discarded, so a Spa run started with no
+    reference and the driver got no coaching until their own first flying lap.
+    """
+    if reference is not None:
+        print(f"reference: {reference.lap_time:.3f}s")
+    elif store.path(session.track_name, session.vehicle_name).exists():
+        print("reference: stored lap is from an older build and cannot be read — driving a new one")
+    else:
+        print("reference: none yet — the first clean lap becomes it")
 
 
 def main(argv: list[str] | None = None) -> int:

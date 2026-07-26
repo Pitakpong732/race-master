@@ -72,6 +72,7 @@ MESSAGES: dict[Cause, str] = {
 
 WAITING_FOR_REFERENCE = "กำลังเก็บแลปอ้างอิง — วิ่งให้จบ 1 แลปเต็ม"
 LAP_NOT_COUNTED = "แลปที่แล้วไม่นับ (วิ่งไม่ครบรอบ) — เริ่มจับใหม่แลปนี้"
+LAP_STOPPED_NOT_COUNTED = "แลปที่แล้วไม่นับ (มีจอด/ช้าผิดปกติ) — เริ่มจับใหม่แลปนี้"
 WAITING_FOR_REPEAT = "เทียบกับแลปที่ดีที่สุดแล้ว — ต้องพลาดซ้ำอีกแลปถึงจะเตือน"
 """Why the coach is silent, in the driver's language.
 
@@ -80,6 +81,11 @@ pipeline cannot say anything useful until a reference lap exists and a mistake h
 repeated, which takes three clean laps at best. From the seat, a blank panel for
 three laps is indistinguishable from a crash, and a driver who concludes the overlay
 is broken stops looking at it for the rest of the session.
+
+Two of them describe the same event with different causes, and the split is not
+pedantry: telling a driver who has just sat in the pit box that they "did not
+complete the lap" reads as a bug in the tool, and costs it the trust it needs to be
+looked at for the rest of the session.
 
 They live here with `MESSAGES` so that every Thai string the driver reads is in one
 file, and none of them are built at paint time.
