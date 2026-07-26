@@ -16,6 +16,7 @@ from race_master.analysis.reference import ReferenceLap, ReferenceStore
 from race_master.core.lap import laps_from
 from race_master.engine import CoachEngine
 from race_master.telemetry.frame import SessionInfo
+from race_master.telemetry.reckon import ReckonedDistance
 from race_master.telemetry.session_file import RecordingSource, ReplaySource, default_path
 from race_master.telemetry.source import TelemetrySource
 from race_master.telemetry.synthetic import DriverModel, SyntheticSource
@@ -80,6 +81,9 @@ def _drive(
     args: argparse.Namespace,
     reference: ReferenceLap | None = None,
 ) -> int:
+    # Outermost, so a recording still holds the game's raw `mLapDist` while everything
+    # downstream of here sees distance at the rate the rest of the telemetry arrives.
+    source = ReckonedDistance(source)
     session: SessionInfo = source.session
     store = ReferenceStore(args.reference_dir)
     reference = reference or store.load(session.track_name, session.vehicle_name)

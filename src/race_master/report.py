@@ -40,6 +40,7 @@ from race_master.coaching.rules import (
 from race_master.coaching.tips import MS_TO_KMH, CoachingTip
 from race_master.core.delta import delta_curve
 from race_master.core.lap import LapRecorder, LapRejected, Rejection
+from race_master.telemetry.reckon import ReckonedDistance
 from race_master.telemetry.session_file import ReplaySource
 
 
@@ -135,7 +136,11 @@ def report(
     thresholds: Thresholds | None = None,
 ) -> int:
     """Print the analysis of a recorded session. Returns a process exit code."""
-    source = ReplaySource(path)
+    # Same reconstruction the live path applies, for the same reason and by the same
+    # code: `analyse` exists to tune thresholds, and tuning them against a distance
+    # channel five times coarser than the one the driver is coached on is tuning the
+    # wrong numbers.
+    source = ReckonedDistance(ReplaySource(path))
     session = source.session
     # The recorder is built here rather than calling `laps_from`, which is otherwise
     # exactly this loop: tuning needs the laps it *threw away* as much as the ones it

@@ -159,6 +159,44 @@ recordings, not against the synthetic laps — but keep the synthetic tests, bec
 `test_a_lap_against_itself_produces_nothing` is what catches a threshold tuned too
 tight, and only a generated pair has a known-correct answer.
 
+## The scoring buffer runs at 5 Hz, and it owns the distance domain
+
+Found while trying to tune tip volume, and it had to be fixed before any of that
+tuning could mean anything.
+
+The telemetry buffer advances every physics tick — 50 Hz, measured: median frame
+interval 0.020 s, and speed changes on 100% of frames. `mLapDist` comes from the
+*scoring* buffer, and that changes on **9.98% of frames, at 0.200 s intervals**. The
+source is not at fault; `_frames()` reads scoring on every tick, and the data in it
+simply does not move.
+
+What that cost, on a real Spa session:
+
+- 90% of frames landed on a duplicate distance, so `resample` discarded them. The
+  distance grid was being fed 5 Hz of the 50 Hz that was recorded.
+- The delta curve was a staircase with 0.2 s steps: **18.7% of the track carried a
+  jump over 20 ms per metre**, p99 = 180 ms. Per-corner costs came out as multiples
+  of ~0.19 s, so ranking tips "by seconds lost" was largely ranking the staircase.
+- Brake and throttle points snapped to ~10 m at racing speed — the same size as
+  `Thresholds.brake_point_m`. "You braked 17 m early" could be one step of it.
+
+`telemetry/reckon.py` advances the distance by the speed integral between updates and
+takes the game's word whenever it arrives, so the reconstruction never drifts for
+longer than one 0.2 s interval. After it: 0.7% of the track over 20 ms per metre,
+p99 = 15 ms. Against generated laps, where the true distance is known on every frame,
+the reconstruction lands within 1 m.
+
+Two decisions inside it are worth keeping:
+
+- **It is causal.** Interpolating between two scoring updates would be more accurate
+  and needs the *next* one, which live coaching does not have. Live and offline
+  disagreeing about the same lap is a bug this project has already had twice, and it
+  is worth more than a slightly better offline number.
+- **It is a decorator, applied by `cli._drive` and `report.report`, never by a
+  source.** Recordings therefore still hold the game's raw `mLapDist`. Today's
+  reconstruction is arithmetic on speed; a better one can only be applied backwards
+  to sessions stored as the game reported them.
+
 ## Lap validity: a lap the car stopped during is not a lap
 
 A lap through the pit box still covers the whole track and still crosses the line, so

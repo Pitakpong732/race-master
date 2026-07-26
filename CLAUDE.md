@@ -99,6 +99,15 @@ spacing, from `lap_distance`). Every array on a `Lap` is indexed by metres-along
 so element `i` of any two laps refers to the same point on the circuit. Delta is then
 `t_current(d) - t_reference(d)`.
 
+**The game publishes that distance at 5 Hz, not 50.** `mLapDist` lives in the scoring
+buffer, which LMU refreshes five times a second while the telemetry buffer advances
+every physics tick — so nine frames in ten repeat the previous distance and are thrown
+away by the resample. `telemetry/reckon.py` fills the gaps by integrating speed, which
+*is* published at 50 Hz, and resyncs on every scoring update. It is a decorator applied
+by `cli._drive` and `report.report`, never by a source, so recordings keep the game's
+raw values and can be reprocessed if the reconstruction improves. Before it, 18.7% of
+the track carried a delta jump over 20 ms per metre; after, 0.7%.
+
 Indexing telemetry by sample number anywhere outside `telemetry/` is a bug.
 
 `LapRecorder` also decides what counts as a lap at all. A lap is dropped if it covers
